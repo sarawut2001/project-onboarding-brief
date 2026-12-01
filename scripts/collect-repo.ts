@@ -20,7 +20,7 @@ function classify(path: string): Evidence["files"][number]["kind"] | undefined {
       ? "test" : "source";
   }
   if (name === "package.json") return "manifest";
-  if (tsConfigFile.test(name) || /^(?:(?:docker-)?compose.*\.ya?ml|Dockerfile(?:\..*)?)$/.test(name) ||
+  if (name === ".gitignore" || tsConfigFile.test(name) || /^(?:(?:docker-)?compose.*\.ya?ml|Dockerfile(?:\..*)?)$/.test(name) ||
       /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) return "config";
   if (/\.(?:md|mdx)$/i.test(name)) return "docs";
   if (/\.(?:sql|prisma)$/i.test(name)) return "schema";

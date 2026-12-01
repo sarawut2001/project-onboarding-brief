@@ -1,5 +1,6 @@
 {
   "title": "Order platform onboarding",
+  "locale": "en",
   "overview": {
     "text": "Customers submit orders through checkout. Paid orders go to fulfillment for a shipping label.",
     "status": "observed",
@@ -55,6 +56,102 @@
       ]
     }
   ],
+  "localSetup": {
+    "prerequisites": [
+      {
+        "text": "Use Git and Node.js 22.12 or newer. This example uses an in-memory store and queue.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "README.md",
+            "startLine": 3,
+            "endLine": 8
+          }
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "text": "Install dependencies and compile TypeScript from the skill repository root.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "README.md",
+            "startLine": 8,
+            "endLine": 12
+          }
+        ],
+        "cwd": "../..",
+        "command": "npm ci && npm run build"
+      }
+    ],
+    "verification": {
+      "text": "Run the sample and look for a shipping label on the paid order and payment_required on the pending order.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "README.md",
+          "startLine": 13,
+          "endLine": 16
+        },
+        {
+          "path": "src/demo.ts",
+          "startLine": 6,
+          "endLine": 14
+        }
+      ],
+      "cwd": "../..",
+      "command": "node dist/examples/order-platform/src/demo.js"
+    }
+  },
+  "firstTask": {
+    "title": "Suggested task: review the unpaid checkout case",
+    "goal": "Check where an unpaid order is rejected and which assertions protect the order store and shipping queue.",
+    "files": [
+      {
+        "text": "Start with the payment check before the store write and queue call.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.ts",
+            "startLine": 4,
+            "endLine": 10
+          }
+        ]
+      },
+      {
+        "text": "Compare the expected result with the unpaid order test.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.test.ts",
+            "startLine": 16,
+            "endLine": 23
+          }
+        ]
+      }
+    ],
+    "tests": [
+      {
+        "text": "Run just the checkout and fulfillment suite. It covers shipping a paid order and keeping an unpaid order out of the store and queue.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "README.md",
+            "startLine": 18,
+            "endLine": 18
+          },
+          {
+            "path": "src/checkout.test.ts",
+            "startLine": 7,
+            "endLine": 23
+          }
+        ],
+        "cwd": "../..",
+        "command": "npm test -- examples/order-platform/src/checkout.test.ts"
+      }
+    ]
+  },
   "components": [
     {
       "id": "demo",
@@ -409,46 +506,6 @@
           }
         ]
       }
-    }
-  ],
-  "firstReads": [
-    {
-      "text": "Read the demo entry to see how checkout, storage, the queue, and fulfillment fit together.",
-      "status": "observed",
-      "evidence": [
-        {
-          "path": "src/demo.ts",
-          "startLine": 1,
-          "endLine": 14
-        }
-      ]
-    },
-    {
-      "text": "Read checkout and fulfillment together before changing the payment rule.",
-      "status": "observed",
-      "evidence": [
-        {
-          "path": "src/checkout.ts",
-          "startLine": 4,
-          "endLine": 11
-        },
-        {
-          "path": "src/fulfillment.ts",
-          "startLine": 4,
-          "endLine": 11
-        }
-      ]
-    },
-    {
-      "text": "Open the checkout tests to see which outcomes are covered.",
-      "status": "observed",
-      "evidence": [
-        {
-          "path": "src/checkout.test.ts",
-          "startLine": 7,
-          "endLine": 23
-        }
-      ]
     }
   ],
   "openQuestions": [

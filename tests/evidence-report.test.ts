@@ -141,6 +141,25 @@ import "package-without-local-source";`);
     expect(report).toMatch(/^\| Refund quote preview \|.*\| Unknown \| Unknown \| Unknown \|$/m);
   });
 
+  it("puts local setup and the first task before architecture with cited commands", () => {
+    const { root, scope } = sampleRepo();
+    const brief = { ...exampleBrief, locale: "th" as const, features: [] };
+    const inventory = collectEvidence(scope);
+    const output = join(root, "out", "guide.md");
+    const report = renderReport(scope, inventory, brief, output);
+
+    expect(report.indexOf("## วิธีรันในเครื่อง")).toBeGreaterThan(report.indexOf("## รู้จักโปรเจกต์ในหนึ่งนาที"));
+    expect(report.indexOf("## เริ่มงานแรก")).toBeLessThan(report.indexOf("## เทคโนโลยีและส่วนประกอบ"));
+    expect(report).toContain("npm test -- examples/order-platform/src/checkout.test.ts");
+    expect(report).toContain("../sample/README.md#L18");
+    expect(report).toContain("รายงานนี้ไม่มีผลรันเทสต์");
+    expect(report).not.toContain("## สถานะฟีเจอร์");
+
+    const stale = structuredClone(brief);
+    stale.firstTask!.tests[0].evidence[0].endLine = 999;
+    expect(() => renderReport(scope, inventory, stale, output)).toThrow("Citation outside the inventory");
+  });
+
   it("cites Angular templates, CSV fixtures, and shell scripts as text evidence", () => {
     const { root, scope } = sampleRepo();
     writeFileSync(join(scope, "checkout.component.html"), '<button (click)="submit()">Checkout</button>\n');

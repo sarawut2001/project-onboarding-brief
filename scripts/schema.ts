@@ -52,6 +52,7 @@ const claim = z.object({
 });
 const componentId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const connection = claim.extend({ from: componentId, to: componentId });
+const command = claim.extend({ cwd: label, command: label });
 const feature = z.object({
   name: label,
   code: claim,
@@ -60,8 +61,22 @@ const feature = z.object({
 
 export const briefSchema = z.object({
   title: label,
+  locale: z.enum(["en", "th"]).optional(),
   overview: claim,
   stack: z.array(claim).min(1),
+  localSetup: z.object({
+    prerequisites: z.array(claim),
+    steps: z.array(command),
+    verification: command.optional(),
+    blockers: z.array(label).default([]),
+  }).optional(),
+  firstTask: z.object({
+    title: label,
+    goal: label,
+    files: z.array(claim).min(1),
+    tests: z.array(command),
+    blockers: z.array(label).default([]),
+  }).optional(),
   components: z.array(claim.extend({ id: componentId, name: label })).min(1),
   connections: z.array(connection),
   flow: z.object({
@@ -70,8 +85,8 @@ export const briefSchema = z.object({
     failure: claim.optional(),
   }),
   rules: z.array(claim),
-  features: z.array(feature),
-  firstReads: z.array(claim).min(1),
+  features: z.array(feature).default([]),
+  firstReads: z.array(claim).default([]),
   openQuestions: z.array(label),
 }).superRefine((brief, ctx) => {
   const ids = new Set(brief.components.map(({ id }) => id));
