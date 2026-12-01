@@ -1,0 +1,28 @@
+{
+  "name": "project-onboarding-brief",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --exclude \"**/dist/**\" --exclude \"**/out/**\"",
+    "collect": "node dist/scripts/collect-repo.js",
+    "report": "node dist/scripts/render-report.js",
+    "demo": "npm run build && npm run collect -- examples/order-platform out/evidence.json && npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md"
+  },
+  "dependencies": {
+    "ts-morph": "^28.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.0",
+    "vitest": "~4.1.12"
+  },
+  "overrides": {
+    "vite": "^6.4.0"
+  }
+}

@@ -1,0 +1,458 @@
+{
+  "title": "Order platform onboarding",
+  "overview": {
+    "text": "Customers submit orders through checkout. Paid orders go to fulfillment for a shipping label.",
+    "status": "observed",
+    "evidence": [
+      {
+        "path": "README.md",
+        "startLine": 3,
+        "endLine": 3
+      },
+      {
+        "path": "src/checkout.ts",
+        "startLine": 4,
+        "endLine": 10
+      },
+      {
+        "path": "src/fulfillment.ts",
+        "startLine": 4,
+        "endLine": 11
+      }
+    ]
+  },
+  "stack": [
+    {
+      "text": "TypeScript modules run in Node.js for the local demo.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "package.json",
+          "startLine": 1,
+          "endLine": 5
+        },
+        {
+          "path": "src/demo.ts",
+          "startLine": 1,
+          "endLine": 10
+        }
+      ]
+    },
+    {
+      "text": "Orders and shipping jobs are held in memory.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/store.ts",
+          "startLine": 7,
+          "endLine": 16
+        },
+        {
+          "path": "src/shipping-queue.ts",
+          "startLine": 5,
+          "endLine": 15
+        }
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": "demo",
+      "name": "Demo entry",
+      "text": "Wires checkout and fulfillment to the same store and queue.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/demo.ts",
+          "startLine": 1,
+          "endLine": 10
+        }
+      ]
+    },
+    {
+      "id": "checkout",
+      "name": "Checkout",
+      "text": "Accepts paid orders and submits shipping jobs.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.ts",
+          "startLine": 4,
+          "endLine": 11
+        }
+      ]
+    },
+    {
+      "id": "store",
+      "name": "Order store",
+      "text": "Stores and looks up orders by ID.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/store.ts",
+          "startLine": 7,
+          "endLine": 16
+        }
+      ]
+    },
+    {
+      "id": "queue",
+      "name": "Shipping queue",
+      "text": "Holds jobs and returns them in insertion order.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/shipping-queue.ts",
+          "startLine": 5,
+          "endLine": 15
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "name": "Fulfillment worker",
+      "text": "Reads the next job and prepares a label for a paid order.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/fulfillment.ts",
+          "startLine": 4,
+          "endLine": 11
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "demo",
+      "to": "checkout",
+      "text": "Calls checkout with the sample order.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/demo.ts",
+          "startLine": 6,
+          "endLine": 9
+        }
+      ]
+    },
+    {
+      "from": "demo",
+      "to": "worker",
+      "text": "Runs fulfillment after checkout returns.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/demo.ts",
+          "startLine": 8,
+          "endLine": 10
+        }
+      ]
+    },
+    {
+      "from": "checkout",
+      "to": "store",
+      "text": "Saves the accepted order.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.ts",
+          "startLine": 8,
+          "endLine": 8
+        }
+      ]
+    },
+    {
+      "from": "checkout",
+      "to": "queue",
+      "text": "Enqueues a job with the order ID.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.ts",
+          "startLine": 9,
+          "endLine": 9
+        }
+      ]
+    },
+    {
+      "from": "worker",
+      "to": "queue",
+      "text": "Pulls the next shipping job.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/fulfillment.ts",
+          "startLine": 5,
+          "endLine": 6
+        }
+      ]
+    },
+    {
+      "from": "worker",
+      "to": "store",
+      "text": "Looks up the order before making a label.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/fulfillment.ts",
+          "startLine": 8,
+          "endLine": 11
+        }
+      ]
+    }
+  ],
+  "flow": {
+    "name": "a paid order to fulfillment",
+    "steps": [
+      {
+        "from": "demo",
+        "to": "checkout",
+        "text": "Submit a paid order",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/demo.ts",
+            "startLine": 8,
+            "endLine": 8
+          }
+        ]
+      },
+      {
+        "from": "checkout",
+        "to": "store",
+        "text": "Save the order by ID",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.ts",
+            "startLine": 8,
+            "endLine": 8
+          },
+          {
+            "path": "src/store.ts",
+            "startLine": 10,
+            "endLine": 12
+          }
+        ]
+      },
+      {
+        "from": "checkout",
+        "to": "queue",
+        "text": "Enqueue a shipping job with the order ID",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.ts",
+            "startLine": 9,
+            "endLine": 9
+          }
+        ]
+      },
+      {
+        "from": "checkout",
+        "to": "demo",
+        "text": "Return accepted to the caller",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.ts",
+            "startLine": 10,
+            "endLine": 10
+          }
+        ]
+      },
+      {
+        "from": "demo",
+        "to": "worker",
+        "text": "Run the worker after checkout returns",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/demo.ts",
+            "startLine": 8,
+            "endLine": 10
+          }
+        ]
+      },
+      {
+        "from": "worker",
+        "to": "queue",
+        "text": "Read the next shipping job",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/fulfillment.ts",
+            "startLine": 5,
+            "endLine": 6
+          }
+        ]
+      },
+      {
+        "from": "worker",
+        "to": "store",
+        "text": "Look up the order and check payment",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/fulfillment.ts",
+            "startLine": 8,
+            "endLine": 9
+          }
+        ]
+      },
+      {
+        "from": "worker",
+        "to": "demo",
+        "text": "Return the shipping label",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/fulfillment.ts",
+            "startLine": 11,
+            "endLine": 11
+          },
+          {
+            "path": "src/demo.ts",
+            "startLine": 10,
+            "endLine": 10
+          }
+        ]
+      }
+    ],
+    "failure": {
+      "text": "Pending payment returns payment_required before the order is saved or queued.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.ts",
+          "startLine": 4,
+          "endLine": 10
+        },
+        {
+          "path": "src/checkout.test.ts",
+          "startLine": 16,
+          "endLine": 23
+        }
+      ]
+    }
+  },
+  "rules": [
+    {
+      "text": "Only paid orders can enter fulfillment. The checkout guard runs before the write and enqueue, and the worker checks payment again before returning a label.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "docs/fulfillment.md",
+          "startLine": 3,
+          "endLine": 3
+        },
+        {
+          "path": "src/checkout.ts",
+          "startLine": 4,
+          "endLine": 10
+        },
+        {
+          "path": "src/fulfillment.ts",
+          "startLine": 8,
+          "endLine": 11
+        }
+      ]
+    }
+  ],
+  "features": [
+    {
+      "name": "Checkout to fulfillment",
+      "code": {
+        "text": "Implemented in the sample.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.ts",
+            "startLine": 4,
+            "endLine": 11
+          },
+          {
+            "path": "src/fulfillment.ts",
+            "startLine": 4,
+            "endLine": 11
+          }
+        ]
+      },
+      "tests": {
+        "text": "Tests cover paid and pending orders.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/checkout.test.ts",
+            "startLine": 7,
+            "endLine": 23
+          }
+        ]
+      }
+    },
+    {
+      "name": "Refund quote preview",
+      "code": {
+        "text": "Implemented behind a flag parameter. The demo has no rollout evidence.",
+        "status": "observed",
+        "evidence": [
+          {
+            "path": "src/refunds.ts",
+            "startLine": 3,
+            "endLine": 6
+          },
+          {
+            "path": "docs/fulfillment.md",
+            "startLine": 4,
+            "endLine": 4
+          }
+        ]
+      }
+    }
+  ],
+  "firstReads": [
+    {
+      "text": "Read the demo entry to see how checkout, storage, the queue, and fulfillment fit together.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/demo.ts",
+          "startLine": 1,
+          "endLine": 14
+        }
+      ]
+    },
+    {
+      "text": "Read checkout and fulfillment together before changing the payment rule.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.ts",
+          "startLine": 4,
+          "endLine": 11
+        },
+        {
+          "path": "src/fulfillment.ts",
+          "startLine": 4,
+          "endLine": 11
+        }
+      ]
+    },
+    {
+      "text": "Open the checkout tests to see which outcomes are covered.",
+      "status": "observed",
+      "evidence": [
+        {
+          "path": "src/checkout.test.ts",
+          "startLine": 7,
+          "endLine": 23
+        }
+      ]
+    }
+  ],
+  "openQuestions": [
+    "Where does the deployed application get its refund preview flag?",
+    "Which environment or customer group, if any, has the refund preview enabled?"
+  ]
+}
