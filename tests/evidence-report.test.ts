@@ -15,11 +15,11 @@ const tempPaths: string[] = [];
 function sampleRepo() {
   const root = mkdtempSync(join(tmpdir(), "onboarding-"));
   tempPaths.push(root);
-  const scope = join(root, "sample");
+  const scope = join(root, "examples", "sample");
   cpSync(new URL("../examples/order-platform", import.meta.url), scope, { recursive: true });
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
   git("init", "-b", "main");
-  git("add", "sample");
+  git("add", "examples/sample");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
     "-c", "commit.gpgsign=false", "commit", "-m", "Fixture snapshot");
   return { root, scope };
@@ -35,7 +35,7 @@ describe("repository evidence and onboarding report", () => {
     writeFileSync(join(root, "sibling.ts"), "export function unrelated() {}\n");
     const inventory = collectEvidence(scope);
 
-    expect(inventory.snapshot).toMatchObject({ branch: "main", scope: "sample", dirty: false });
+    expect(inventory.snapshot).toMatchObject({ branch: "main", scope: "examples/sample", dirty: false });
     expect(inventory.snapshot.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(inventory.files.some(({ path }) => path === "sibling.ts")).toBe(false);
     expect(inventory.imports).toContainEqual({
@@ -136,7 +136,7 @@ import "package-without-local-source";`);
   it("links to the scoped source and keeps rollout unknown for the refund preview", () => {
     const { root, scope } = sampleRepo();
     const report = renderReport(scope, collectEvidence(scope), exampleBrief, join(root, "out", "guide.md"));
-    expect(report).toContain("../sample/src/checkout.ts#L4-L10");
+    expect(report).toContain("../examples/sample/src/checkout.ts#L4-L10");
     expect(report).toContain("sequenceDiagram");
     expect(report).toMatch(/^\| Refund quote preview \|.*\| Unknown \| Unknown \| Unknown \|$/m);
   });
@@ -151,13 +151,59 @@ import "package-without-local-source";`);
     expect(report.indexOf("## วิธีรันในเครื่อง")).toBeGreaterThan(report.indexOf("## รู้จักโปรเจกต์ในหนึ่งนาที"));
     expect(report.indexOf("## เริ่มงานแรก")).toBeLessThan(report.indexOf("## เทคโนโลยีและส่วนประกอบ"));
     expect(report).toContain("npm test -- examples/order-platform/src/checkout.test.ts");
-    expect(report).toContain("../sample/README.md#L18");
+    expect(report).toContain("../examples/sample/README.md#L18");
     expect(report).toContain("รายงานนี้ไม่มีผลรันเทสต์");
+    expect(report).toContain("[เทสต์ 1](#first-task-test-checkout)");
+    expect(report).toContain('<a id="first-task-test-checkout"></a>');
     expect(report).not.toContain("## สถานะฟีเจอร์");
 
     const stale = structuredClone(brief);
     stale.firstTask!.tests[0].evidence[0].endLine = 999;
     expect(() => renderReport(scope, inventory, stale, output)).toThrow("Citation outside the inventory");
+  });
+
+  it("rejects invalid command directories and allows a parent within the Git working tree", () => {
+    const { root, scope } = sampleRepo();
+    const external = mkdtempSync(join(tmpdir(), "onboarding-external-"));
+    tempPaths.push(external);
+    symlinkSync(external, join(scope, "external"), "dir");
+    execFileSync("git", ["init", "-q", join(scope, "nested")], { stdio: "pipe" });
+    const inventory = collectEvidence(scope);
+    const brief = structuredClone(exampleBrief);
+    const output = join(root, "guide.md");
+    expect(() => renderReport(scope, inventory, brief, output)).not.toThrow();
+
+    const scenarios = [
+      ["README.md", "missing or is not a directory"],
+      ["does-not-exist", "missing or is not a directory"],
+      ["does-not-exist/..", "missing or is not a directory"],
+      ["../../..", "outside the Git repository"],
+      ["external", "outside the Git repository"],
+      ["nested", "different Git working tree"],
+      [root, "must be a relative path"],
+    ];
+    for (const [cwd, error] of scenarios) {
+      brief.localSetup!.steps[0].cwd = cwd;
+      expect(() => renderReport(scope, inventory, brief, output)).toThrow(error);
+    }
+  });
+
+  it("requires verifiable first-task criteria in new briefs and accepts legacy inputs", () => {
+    expect(() => briefSchema.parse({ ...exampleBrief, localSetup: undefined })).toThrow("Version 2 requires local setup");
+    expect(() => briefSchema.parse({ ...exampleBrief, firstTask: undefined })).toThrow("Version 2 requires first-task acceptance criteria");
+    expect(() => briefSchema.parse({ ...exampleBrief, formatVersion: undefined, localSetup: undefined, firstTask: undefined })).not.toThrow();
+
+    const brief = structuredClone(exampleBrief);
+    const criterion = brief.firstTask!.criteria[0];
+    criterion.verification = { kind: "tests", ids: ["unknown"] };
+    expect(() => briefSchema.parse(brief)).toThrow("Unknown first-task test ID: unknown");
+
+    criterion.verification = { kind: "missing", reason: "The edge case has no test yet." };
+    brief.firstTask!.tests = [];
+    const { root, scope } = sampleRepo();
+    const report = renderReport(scope, collectEvidence(scope), briefSchema.parse(brief), join(root, "guide.md"));
+    expect(report).toContain("Test gap** The edge case has no test yet.");
+    expect(report).not.toContain("#first-task-test-");
   });
 
   it("cites Angular templates, CSV fixtures, and shell scripts as text evidence", () => {
@@ -184,9 +230,9 @@ import "package-without-local-source";`);
     ];
     const output = join(root, "out", "guide.md");
     const report = renderReport(scope, inventory, brief, output);
-    expect(report).toContain("../sample/checkout.component.html#L1");
-    expect(report).toContain("../sample/sample.csv#L1-L2");
-    expect(report).toContain("../sample/entrypoint.sh#L1-L2");
+    expect(report).toContain("../examples/sample/checkout.component.html#L1");
+    expect(report).toContain("../examples/sample/sample.csv#L1-L2");
+    expect(report).toContain("../examples/sample/entrypoint.sh#L1-L2");
 
     writeFileSync(join(scope, "entrypoint.sh"), "#!/bin/sh\nexit 42\n");
     expect(() => renderReport(scope, inventory, brief, output))

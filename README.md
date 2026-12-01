@@ -9,6 +9,8 @@ An Agent Skill that helps a new developer understand an unfamiliar project, run 
 - **A first task** with a clear goal, files in reading order, and targeted tests. The guide identifies tests that need a database or other services.
 - **A cited workflow walkthrough** that traces behavior through the source. Architecture and sequence diagrams sit below the steps a developer needs first.
 
+**New in v0.2.1** Each first-task criterion links to the tests that verify it or explains the coverage gap. The renderer also checks that every command has an existing working directory inside the target Git working tree.
+
 The report renderer supports English and Thai headings. The collector reads the target repository, and the report presents setup and test commands for the developer to run.
 
 ## Install from GitHub
@@ -54,7 +56,7 @@ npm run demo
 
 The demo analyzes [the sample order project](examples/order-platform/README.md) and uses a [checked-in brief input](examples/order-platform-brief.json), so you can run it without an agent or an API key.
 
-- Open `out/ONBOARDING.md` to see the project overview, local commands, and a first task about how checkout handles an unpaid order. The task links to the payment check and recommends the checkout and fulfillment tests.
+- Open `out/ONBOARDING.md` to see the project overview, local commands, and a first task about how checkout handles an unpaid order. Its acceptance criterion links to the checkout and fulfillment test command.
 - Open `out/evidence.json` to see the files and source references collected for the guide.
 
 To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.

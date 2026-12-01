@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Evidence } from "./schema.js";
 
 const maxFileBytes = 256 * 1024;
@@ -12,10 +12,14 @@ function git(root: string, ...args: string[]): string {
   });
 }
 
+function repositoryRoot(directory: string): string {
+  return realpathSync(git(directory, "rev-parse", "--show-toplevel").trimEnd());
+}
+
 export function openRepository(directory: string) {
   const root = realpathSync(directory);
   const files = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".");
-  const gitRoot = realpathSync(git(root, "rev-parse", "--show-toplevel").trimEnd());
+  const gitRoot = repositoryRoot(root);
   const snapshot: Evidence["snapshot"] = {
     branch: git(root, "branch", "--show-current").trimEnd() || null,
     commit: git(root, "rev-parse", "--revs-only", "HEAD").trimEnd() || null,
@@ -23,7 +27,33 @@ export function openRepository(directory: string) {
     dirty: git(root, "-c", "status.relativePaths=true", "status", "--short", "-z",
       "--untracked-files=normal", "--", ".").length > 0,
   };
-  return { root, snapshot, paths: [...new Set(files.split("\0").filter(Boolean))].sort() };
+  return { root, gitRoot, snapshot, paths: [...new Set(files.split("\0").filter(Boolean))].sort() };
+}
+
+export function validateCommandDirectory(root: string, gitRoot: string, cwd: string) {
+  if (isAbsolute(cwd) || /^[a-z]:/i.test(cwd) || /[\\\u0000-\u001f]/.test(cwd)) {
+    throw new Error(`Command working directory must be a relative path: ${cwd}`);
+  }
+
+  function checkBoundary(target: string) {
+    const fromGitRoot = relative(gitRoot, target);
+    if (isAbsolute(fromGitRoot) || fromGitRoot === ".." || fromGitRoot.startsWith(`..${sep}`)) {
+      throw new Error(`Command working directory is outside the Git repository: ${cwd}`);
+    }
+  }
+
+  checkBoundary(resolve(root, cwd));
+  let actual: string;
+  try {
+    actual = realpathSync.native(`${root}${sep}${cwd}`);
+    if (!statSync(actual).isDirectory()) throw new Error("Not a directory");
+  } catch {
+    throw new Error(`Command working directory is missing or is not a directory: ${cwd}`);
+  }
+  checkBoundary(actual);
+  if (repositoryRoot(actual) !== gitRoot) {
+    throw new Error(`Command working directory belongs to a different Git working tree: ${cwd}`);
+  }
 }
 
 export function readEvidenceFile(root: string, path: string) {

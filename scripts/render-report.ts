@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { entryPoint, openRepository, readEvidenceFile } from "./repository.js";
+import { entryPoint, openRepository, readEvidenceFile, validateCommandDirectory } from "./repository.js";
 import { briefSchema, evidenceSchema, type Brief, type Citation, type Evidence } from "./schema.js";
 
 function escapeMarkdown(text: string): string {
@@ -19,9 +19,10 @@ const labels = {
     clean: "The scoped working tree was clean when evidence was collected.",
     overview: "Project in a minute", local: "Run locally",
     prerequisites: "Before you start", verification: "Check that it is running",
-    workingDirectory: "Run from", root: "repository root", blockers: "What to confirm",
+    workingDirectory: "Run from", root: "analyzed directory", blockers: "What to confirm",
     setupUnknown: "No local startup command was verified from source.",
     firstTask: "Your first task", files: "Files to open", tests: "Tests to run",
+    criteria: "How to know the first task is done", test: "Test", verificationGap: "Test gap",
     testNote: "These commands come from source. This brief records no test run.",
     testsUnknown: "No targeted test was verified from source.",
     inferred: "Inferred.", architecture: "Technology and components",
@@ -40,9 +41,10 @@ const labels = {
     clean: "ไฟล์ในขอบเขตนี้ตรงกับ Git ตอนเก็บหลักฐาน",
     overview: "รู้จักโปรเจกต์ในหนึ่งนาที", local: "วิธีรันในเครื่อง",
     prerequisites: "สิ่งที่ต้องเตรียม", verification: "เช็กว่าระบบรันได้",
-    workingDirectory: "รันจาก", root: "root ของ repo", blockers: "สิ่งที่ต้องยืนยัน",
+    workingDirectory: "รันจาก", root: "โฟลเดอร์ที่สำรวจ", blockers: "สิ่งที่ต้องยืนยัน",
     setupUnknown: "ยังหาคำสั่งเปิดระบบในเครื่องที่ยืนยันจากซอร์สไม่ได้",
     firstTask: "เริ่มงานแรก", files: "ไฟล์ที่ควรเปิด", tests: "เทสต์ที่ควรเลือก",
+    criteria: "เกณฑ์ว่างานแรกสำเร็จ", test: "เทสต์", verificationGap: "ส่วนที่ยังไม่มีเทสต์ยืนยัน",
     testNote: "คำสั่งมาจากซอร์ส รายงานนี้ไม่มีผลรันเทสต์",
     testsUnknown: "ยังหาเทสต์เฉพาะงานที่ยืนยันจากซอร์สไม่ได้",
     inferred: "ข้อสันนิษฐาน", architecture: "เทคโนโลยีและส่วนประกอบ",
@@ -61,7 +63,7 @@ export function renderReport(
   directory: string, inventory: Evidence, brief: Brief, output: string,
 ): string {
   const copy = labels[brief.locale ?? "en"];
-  const { root, snapshot } = openRepository(directory);
+  const { root, gitRoot, snapshot } = openRepository(directory);
   if (Object.entries(snapshot).some(([key, value]) =>
     inventory.snapshot[key as keyof Evidence["snapshot"]] !== value)) {
     throw new Error("Repository snapshot differs from the inventory. Recollect evidence before rendering.");
@@ -96,6 +98,7 @@ export function renderReport(
   }
 
   function showCommand(item: NonNullable<Brief["localSetup"]>["steps"][number]): string[] {
+    validateCommandDirectory(root, gitRoot, item.cwd);
     const fence = "~".repeat(Math.max(3, ...Array.from(item.command.matchAll(/~+/g), ([run]) => run.length + 1)));
     return [claim(item), "", `**${copy.workingDirectory}** ${escapeMarkdown(item.cwd === "." ? copy.root : item.cwd)}`,
       "", `${fence}sh`, item.command, fence, ""];
@@ -112,6 +115,15 @@ export function renderReport(
   const featureRows = brief.features.map(({ name, code, tests }) =>
     `| ${escapeMarkdown(name)} | ${claim(code)} | ${tests ? claim(tests) : copy.unknown} | ${copy.unknown} | ${copy.unknown} |`);
   const { localSetup, firstTask } = brief;
+  const testNumbers = new Map(firstTask?.tests.map(({ id }, index) => [id, index + 1]));
+
+  function showCriterion(criterion: NonNullable<Brief["firstTask"]>["criteria"][number]): string {
+    const verification = criterion.verification;
+    const checks = verification.kind === "tests"
+      ? verification.ids.map((id) => `[${copy.test} ${testNumbers.get(id)}](#first-task-test-${id})`).join(", ")
+      : `**${copy.verificationGap}** ${escapeMarkdown(verification.reason)}`;
+    return `- ${claim(criterion)} · ${checks}`;
+  }
 
   return [
     `# ${escapeMarkdown(brief.title)}`,
@@ -134,9 +146,16 @@ export function renderReport(
     ...(firstTask ? [
       `## ${copy.firstTask}`, "",
       `**${escapeMarkdown(firstTask.title)}**`, "", escapeMarkdown(firstTask.goal), "",
+      ...(firstTask.criteria.length ? [`### ${copy.criteria}`, "", ...firstTask.criteria.map(showCriterion), ""] : []),
       `### ${copy.files}`, "", ...firstTask.files.map((item, index) => `${index + 1}. ${claim(item)}`), "",
       `### ${copy.tests}`, "",
-      ...(firstTask.tests.length ? [copy.testNote, "", ...firstTask.tests.flatMap(showCommand)] : [copy.testsUnknown, ""]),
+      ...(firstTask.tests.length ? [
+        copy.testNote, "",
+        ...firstTask.tests.flatMap((test, index) => [
+          ...(test.id ? [`<a id="first-task-test-${test.id}"></a>`, "", `#### ${copy.test} ${index + 1}`, ""] : []),
+          ...showCommand(test),
+        ]),
+      ] : [copy.testsUnknown, ""]),
       ...showBlockers(firstTask.blockers),
     ] : []),
     `## ${copy.architecture}`,

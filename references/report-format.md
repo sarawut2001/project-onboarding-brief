@@ -6,7 +6,7 @@ Lead with the information a developer can act on during their first day. Move th
 | --- | --- |
 | Project in a minute | User, goal, and scope |
 | Run locally | Prerequisites, commands and working directories, how to check startup, and what to ask the team for |
-| Your first task | A scoped goal, a short list of files in reading order, and targeted tests with their prerequisites |
+| Your first task | A scoped goal, observable acceptance criteria, files in reading order, and targeted tests with their prerequisites |
 | Technology and components | Roles, dependencies, and a component diagram |
 | Follow one journey | Ordered interactions, data changes, and a meaningful failure path |
 | Business rules | Checks and invariants, with the source that enforces or documents each one |
@@ -19,10 +19,11 @@ Each claim in the JSON has `text`, `status` (`observed` or `inferred`), and a no
 Set `locale` to `th` for Thai headings or use `en` for English. Write claim text in the same language.
 
 - `localSetup` contains `prerequisites`, `steps`, optional `verification`, and `blockers`. Use an empty `steps` array and explain what is missing when source does not support a startup command.
-- `firstTask` contains `title`, `goal`, `files` in reading order, `tests`, and optional `blockers`. Use an empty `tests` array when no relevant test was found. Explain what must be prepared before running tests that require external services.
-- Each step, verification, or test extends a claim with single-line `command` and `cwd` fields. Use `.` for the analyzed root and a directory relative to it otherwise. These commands are shown for the reader. Include evidence for both the command or test and the behavior it covers.
+- `firstTask` contains `title`, `goal`, `criteria`, `files` in reading order, `tests`, and optional `blockers`. Give each test a unique lowercase `id` using letters, digits, or underscores, starting with a letter. Explain what must be prepared before running tests that require external services.
+- Each criterion is a claim about observable behavior. Set `verification` to `{"kind":"tests","ids":["test_id"]}` to cite test commands listed in the brief. Cite the relevant assertions in the criterion's evidence. When there is no supporting test, use `{"kind":"missing","reason":"…"}` to explain the gap. The report links criteria to their test commands.
+- Each setup step, startup check, or test extends a claim with single-line `command` and `cwd` fields. Use `.` for the analyzed directory or an existing relative directory within the same Git working tree. Parent paths are allowed within that tree, including from a scoped folder to the Git root. Absolute paths and symlinks that point outside the tree fail validation. Commands are displayed for the reader.
 
-The setup and first-task fields are optional for older brief inputs. Use both in new onboarding guides.
+Use `"formatVersion": 2` in new briefs. It requires `localSetup` and a `firstTask` with at least one criterion. If setup commands cannot be verified, leave `steps` empty and include a blocker. Older inputs without a format version still render with their existing sections.
 
 The renderer uses component IDs for architecture connections and journey steps. It checks that citations point to file ranges in the inventory and that cited source bytes match the inventory. It marks inferences and produces links relative to the output file. On a dirty snapshot these links refer to the working copy. A matching digest and valid line range establish the location of the evidence. The author still needs to check whether the cited text supports the claim.
 

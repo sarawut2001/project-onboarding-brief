@@ -53,6 +53,12 @@ const claim = z.object({
 const componentId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const connection = claim.extend({ from: componentId, to: componentId });
 const command = claim.extend({ cwd: label, command: label });
+const firstTaskCriterion = claim.extend({
+  verification: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("tests"), ids: z.array(componentId).min(1) }),
+    z.object({ kind: z.literal("missing"), reason: label }),
+  ]),
+});
 const feature = z.object({
   name: label,
   code: claim,
@@ -60,6 +66,7 @@ const feature = z.object({
 });
 
 export const briefSchema = z.object({
+  formatVersion: z.literal(2).optional(),
   title: label,
   locale: z.enum(["en", "th"]).optional(),
   overview: claim,
@@ -74,7 +81,8 @@ export const briefSchema = z.object({
     title: label,
     goal: label,
     files: z.array(claim).min(1),
-    tests: z.array(command),
+    tests: z.array(command.extend({ id: componentId.optional() })),
+    criteria: z.array(firstTaskCriterion).default([]),
     blockers: z.array(label).default([]),
   }).optional(),
   components: z.array(claim.extend({ id: componentId, name: label })).min(1),
@@ -104,6 +112,47 @@ export const briefSchema = z.object({
           code: "custom",
           path: [...collection.path, index],
           message: "Unknown component ID",
+        });
+      }
+    }
+  }
+
+  if (brief.formatVersion === 2) {
+    if (!brief.localSetup) {
+      ctx.addIssue({ code: "custom", path: ["localSetup"], message: "Version 2 requires local setup" });
+    } else if (!brief.localSetup.steps.length && !brief.localSetup.blockers.length) {
+      ctx.addIssue({
+        code: "custom", path: ["localSetup", "blockers"],
+        message: "Explain what is missing when no startup commands are known",
+      });
+    }
+    if (!brief.firstTask?.criteria.length) {
+      ctx.addIssue({
+        code: "custom", path: ["firstTask", "criteria"], message: "Version 2 requires first-task acceptance criteria",
+      });
+    }
+  }
+  if (!brief.firstTask) return;
+
+  const testIds = new Set<string>();
+  for (const [index, test] of brief.firstTask.tests.entries()) {
+    const path = ["firstTask", "tests", index, "id"];
+    if (test.id === undefined) {
+      if (brief.formatVersion === 2) ctx.addIssue({ code: "custom", path, message: "Version 2 requires a test ID" });
+      continue;
+    }
+    if (testIds.has(test.id)) {
+      ctx.addIssue({ code: "custom", path, message: "Test IDs must be unique" });
+    }
+    testIds.add(test.id);
+  }
+  for (const [index, criterion] of brief.firstTask.criteria.entries()) {
+    if (criterion.verification.kind !== "tests") continue;
+    for (const [testIndex, id] of criterion.verification.ids.entries()) {
+      if (!testIds.has(id)) {
+        ctx.addIssue({
+          code: "custom", path: ["firstTask", "criteria", index, "verification", "ids", testIndex],
+          message: `Unknown first-task test ID: ${id}`,
         });
       }
     }
