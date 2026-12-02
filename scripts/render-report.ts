@@ -1,15 +1,47 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { entryPoint, openRepository, readEvidenceFile, validateCommandDirectory } from "./repository.js";
+import { entryPoint, openRepository, readEvidenceFile, startupFileStatus, validateCommandDirectory } from "./repository.js";
 import { briefSchema, evidenceSchema, type Brief, type Citation, type Evidence } from "./schema.js";
 
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_\[\]<>|]/g, "\\$&");
 }
 
+function inlineCode(text: string): string {
+  const fence = "`".repeat(Math.max(1, ...Array.from(text.matchAll(/`+/g), ([run]) => run.length + 1)));
+  const padding = fence.length > 1 ? " " : "";
+  return `${fence}${padding}${text}${padding}${fence}`;
+}
+
 function diagramLabel(text: string): string {
   return text.replace(/["#&<>;`]/g, " ");
+}
+
+function checkJestResults(command: string, minimumPassed: number): string {
+  return [
+    "(",
+    "  jest_report=$(mktemp) || exit 1",
+    "  trap 'rm -f \"$jest_report\"' 0",
+    `  ${command} --json --outputFile="$jest_report" &&`,
+    `  node --input-type=commonjs - "$jest_report" ${minimumPassed} <<'CHECK_JEST_RESULTS'`,
+    'const [file, minimum] = process.argv.slice(2);',
+    'let result;',
+    'try {',
+    '  result = JSON.parse(require("node:fs").readFileSync(file, "utf8"));',
+    '} catch {',
+    '  console.error("Could not read Jest JSON results.");',
+    '  process.exit(1);',
+    '}',
+    'const passed = result?.numPassedTests;',
+    'if (result?.success !== true || !Number.isSafeInteger(passed) || passed < Number(minimum)) {',
+    '  console.error(`Jest reported ${passed ?? "unknown"} passing tests. Expected at least ${minimum} and a successful run.`);',
+    '  process.exit(1);',
+    '}',
+    'console.log(`Verified ${passed} passing tests.`);',
+    "CHECK_JEST_RESULTS",
+    ")",
+  ].join("\n");
 }
 
 const labels = {
@@ -20,8 +52,14 @@ const labels = {
     overview: "Project in a minute", local: "Run locally",
     prerequisites: "Before you start", verification: "Check that it is running",
     workingDirectory: "Run from", root: "analyzed directory", blockers: "What to confirm",
+    beforeCommand: "Before running this command", commandBlocked: "Command blocked by a required file",
+    requirementTypes: { file: "File", service: "Service or resource", configuration: "Configuration" },
+    fileStatus: { present: "found", missing: "missing", unavailable: "could not verify" },
+    confirmLocally: "confirm locally", askTeam: "Ask the team for",
     setupUnknown: "No local startup command was verified from source.",
     firstTask: "Your first task", files: "Files to open", tests: "Tests to run",
+    existingTests: "Existing tests you can run now", testsToAdd: "Tests to add", testToAdd: "Test to add",
+    testResult: "What to look for in the test result",
     criteria: "How to know the first task is done", test: "Test", verificationGap: "Test gap",
     testNote: "These commands come from source. This brief records no test run.",
     testsUnknown: "No targeted test was verified from source.",
@@ -42,8 +80,14 @@ const labels = {
     overview: "รู้จักโปรเจกต์ในหนึ่งนาที", local: "วิธีรันในเครื่อง",
     prerequisites: "สิ่งที่ต้องเตรียม", verification: "เช็กว่าระบบรันได้",
     workingDirectory: "รันจาก", root: "โฟลเดอร์ที่สำรวจ", blockers: "สิ่งที่ต้องยืนยัน",
+    beforeCommand: "สิ่งที่ต้องมีก่อนรันคำสั่งนี้", commandBlocked: "คำสั่งนี้ยังรันไม่ได้จนกว่าจะมีไฟล์ที่ต้องใช้",
+    requirementTypes: { file: "ไฟล์", service: "บริการหรือทรัพยากร", configuration: "ค่าตั้งค่า" },
+    fileStatus: { present: "พบแล้ว", missing: "ไม่พบ", unavailable: "ยืนยันไฟล์ไม่ได้" },
+    confirmLocally: "ให้ยืนยันในเครื่อง", askTeam: "ขอจากทีม",
     setupUnknown: "ยังหาคำสั่งเปิดระบบในเครื่องที่ยืนยันจากซอร์สไม่ได้",
     firstTask: "เริ่มงานแรก", files: "ไฟล์ที่ควรเปิด", tests: "เทสต์ที่ควรเลือก",
+    existingTests: "เทสต์เดิมที่รันได้เลย", testsToAdd: "เทสต์ที่ต้องเขียนเพิ่ม", testToAdd: "เทสต์ที่ต้องเขียนเพิ่ม",
+    testResult: "สิ่งที่ต้องดูจากผลรันเทสต์",
     criteria: "เกณฑ์ว่างานแรกสำเร็จ", test: "เทสต์", verificationGap: "ส่วนที่ยังไม่มีเทสต์ยืนยัน",
     testNote: "คำสั่งมาจากซอร์ส รายงานนี้ไม่มีผลรันเทสต์",
     testsUnknown: "ยังหาเทสต์เฉพาะงานที่ยืนยันจากซอร์สไม่ได้",
@@ -97,11 +141,34 @@ export function renderReport(
     return `${status}${escapeMarkdown(item.text)} (${item.evidence.map(cite).join(", ")})`;
   }
 
-  function showCommand(item: NonNullable<Brief["localSetup"]>["steps"][number]): string[] {
+  type StartupCommand = NonNullable<Brief["localSetup"]>["steps"][number];
+
+  function showCommand(item: StartupCommand, startup?: { rows: string[]; blocked: boolean }): string[] {
     validateCommandDirectory(root, gitRoot, item.cwd);
+    const details = [
+      claim(item), "", `**${copy.workingDirectory}** ${escapeMarkdown(item.cwd === "." ? copy.root : item.cwd)}`, "",
+      ...(startup?.rows.length ? [`**${copy.beforeCommand}**`, "", ...startup.rows, ""] : []),
+    ];
+    if (startup?.blocked) return [...details, `**${copy.commandBlocked}** ${inlineCode(item.command)}`, ""];
+
     const fence = "~".repeat(Math.max(3, ...Array.from(item.command.matchAll(/~+/g), ([run]) => run.length + 1)));
-    return [claim(item), "", `**${copy.workingDirectory}** ${escapeMarkdown(item.cwd === "." ? copy.root : item.cwd)}`,
-      "", `${fence}sh`, item.command, fence, ""];
+    return [...details, `${fence}sh`, item.command, fence, ""];
+  }
+
+  function showStartupCommand(item: StartupCommand): string[] {
+    const checks = (item.requirements ?? []).map((requirement) => {
+      const status = requirement.kind === "file" ? startupFileStatus(gitRoot, requirement.path) : undefined;
+      const kind = copy.requirementTypes[requirement.kind];
+      const state = status ? copy.fileStatus[status] : copy.confirmLocally;
+      const file = requirement.kind === "file" ? ` ${inlineCode(requirement.path)}` : "";
+      const request = requirement.askTeam && status !== "present"
+        ? ` · **${copy.askTeam}** ${escapeMarkdown(requirement.askTeam)}` : "";
+      return {
+        row: `- **${kind} · ${state}**${file} · ${claim(requirement)}${request}`,
+        blocked: status === "missing" || status === "unavailable",
+      };
+    });
+    return showCommand(item, { rows: checks.map(({ row }) => row), blocked: checks.some(({ blocked }) => blocked) });
   }
 
   function showBlockers(blockers: string[]): string[] {
@@ -115,14 +182,33 @@ export function renderReport(
   const featureRows = brief.features.map(({ name, code, tests }) =>
     `| ${escapeMarkdown(name)} | ${claim(code)} | ${tests ? claim(tests) : copy.unknown} | ${copy.unknown} | ${copy.unknown} |`);
   const { localSetup, firstTask } = brief;
+  const separateTests = brief.formatVersion === 3;
   const testNumbers = new Map(firstTask?.tests.map(({ id }, index) => [id, index + 1]));
+  const testGaps = separateTests ? firstTask?.criteria.flatMap(({ verification }, index) =>
+    verification.kind === "missing"
+      ? [`<a id="first-task-gap-${index + 1}"></a>`, "", escapeMarkdown(verification.reason), ""]
+      : []) ?? [] : [];
 
-  function showCriterion(criterion: NonNullable<Brief["firstTask"]>["criteria"][number]): string {
+  function showCriterion(criterion: NonNullable<Brief["firstTask"]>["criteria"][number], index: number): string {
     const verification = criterion.verification;
-    const checks = verification.kind === "tests"
-      ? verification.ids.map((id) => `[${copy.test} ${testNumbers.get(id)}](#first-task-test-${id})`).join(", ")
+    if (verification.kind === "tests") {
+      const checks = verification.ids.map((id) =>
+        `[${copy.test} ${testNumbers.get(id)}](#first-task-test-${id})`).join(", ");
+      return `- ${claim(criterion)} · ${checks}`;
+    }
+    const gap = separateTests ? `[${copy.testToAdd}](#first-task-gap-${index + 1})`
       : `**${copy.verificationGap}** ${escapeMarkdown(verification.reason)}`;
-    return `- ${claim(criterion)} · ${checks}`;
+    return `- ${claim(criterion)} · ${gap}`;
+  }
+
+  function showTest(test: NonNullable<Brief["firstTask"]>["tests"][number], index: number): string[] {
+    const check = separateTests ? test.resultCheck : undefined;
+    const command = check?.kind === "jest-json" ? checkJestResults(test.command, check.minimumPassed) : test.command;
+    return [
+      ...(test.id ? [`<a id="first-task-test-${test.id}"></a>`, "", `#### ${copy.test} ${index + 1}`, ""] : []),
+      ...showCommand({ ...test, command }),
+      ...(check?.kind === "summary" ? [`**${copy.testResult}** ${escapeMarkdown(check.expected)}`, ""] : []),
+    ];
   }
 
   return [
@@ -140,22 +226,20 @@ export function renderReport(
       `## ${copy.local}`, "",
       ...(localSetup.prerequisites.length ? [`### ${copy.prerequisites}`, "", ...bullets(localSetup.prerequisites), ""] : []),
       ...showBlockers(localSetup.blockers),
-      ...(localSetup.steps.length ? localSetup.steps.flatMap(showCommand) : [copy.setupUnknown, ""]),
-      ...(localSetup.verification ? [`### ${copy.verification}`, "", ...showCommand(localSetup.verification)] : []),
+      ...(localSetup.steps.length ? localSetup.steps.flatMap(showStartupCommand) : [copy.setupUnknown, ""]),
+      ...(localSetup.verification ? [`### ${copy.verification}`, "", ...showStartupCommand(localSetup.verification)] : []),
     ] : []),
     ...(firstTask ? [
       `## ${copy.firstTask}`, "",
       `**${escapeMarkdown(firstTask.title)}**`, "", escapeMarkdown(firstTask.goal), "",
       ...(firstTask.criteria.length ? [`### ${copy.criteria}`, "", ...firstTask.criteria.map(showCriterion), ""] : []),
       `### ${copy.files}`, "", ...firstTask.files.map((item, index) => `${index + 1}. ${claim(item)}`), "",
-      `### ${copy.tests}`, "",
+      `### ${separateTests ? copy.existingTests : copy.tests}`, "",
       ...(firstTask.tests.length ? [
         copy.testNote, "",
-        ...firstTask.tests.flatMap((test, index) => [
-          ...(test.id ? [`<a id="first-task-test-${test.id}"></a>`, "", `#### ${copy.test} ${index + 1}`, ""] : []),
-          ...showCommand(test),
-        ]),
+        ...firstTask.tests.flatMap(showTest),
       ] : [copy.testsUnknown, ""]),
+      ...(testGaps.length ? [`### ${copy.testsToAdd}`, "", ...testGaps] : []),
       ...showBlockers(firstTask.blockers),
     ] : []),
     `## ${copy.architecture}`,

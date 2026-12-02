@@ -16,6 +16,11 @@ function repositoryRoot(directory: string): string {
   return realpathSync(git(directory, "rev-parse", "--show-toplevel").trimEnd());
 }
 
+function isWithin(root: string, target: string): boolean {
+  const fromRoot = relative(root, target);
+  return !isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`);
+}
+
 export function openRepository(directory: string) {
   const root = realpathSync(directory);
   const files = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".");
@@ -36,8 +41,7 @@ export function validateCommandDirectory(root: string, gitRoot: string, cwd: str
   }
 
   function checkBoundary(target: string) {
-    const fromGitRoot = relative(gitRoot, target);
-    if (isAbsolute(fromGitRoot) || fromGitRoot === ".." || fromGitRoot.startsWith(`..${sep}`)) {
+    if (!isWithin(gitRoot, target)) {
       throw new Error(`Command working directory is outside the Git repository: ${cwd}`);
     }
   }
@@ -53,6 +57,20 @@ export function validateCommandDirectory(root: string, gitRoot: string, cwd: str
   checkBoundary(actual);
   if (repositoryRoot(actual) !== gitRoot) {
     throw new Error(`Command working directory belongs to a different Git working tree: ${cwd}`);
+  }
+}
+
+export function startupFileStatus(gitRoot: string, path: string): "present" | "missing" | "unavailable" {
+  const candidate = resolve(gitRoot, path);
+  if (!isWithin(gitRoot, candidate)) return "unavailable";
+  try {
+    const actual = realpathSync.native(candidate);
+    return isWithin(gitRoot, actual) && statSync(actual).isFile() ? "present" : "unavailable";
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+      return "missing";
+    }
+    return "unavailable";
   }
 }
 

@@ -2,16 +2,14 @@
 
 An Agent Skill that helps a new developer understand an unfamiliar project, run it locally, and get started on a first task.
 
-## What v0.2 gives you
+## What v0.2.2 gives you
 
 - **A short project overview** that explains what the system does and who uses it.
-- **Local setup instructions** with prerequisites, the working directory for each command, and a way to check that the app is ready.
-- **A first task** with a clear goal, files in reading order, and targeted tests. The guide identifies tests that need a database or other services.
-- **A cited workflow walkthrough** that traces behavior through the source. Architecture and sequence diagrams sit below the steps a developer needs first.
+- **Local setup steps** with working directories, required files, services, settings, and a readiness check. The renderer checks for required files in the checkout and marks a command as blocked if it cannot find a required file. The guide records what to ask the team for when that information is available.
+- **A first task** with files in reading order and acceptance criteria. The guide links each criterion to an existing test or describes the assertion to add. A generated Jest command can fail when the run reports too few passing tests, including when every test is skipped.
+- **A cited workflow walkthrough** with source links, architecture, and a sequence diagram. The collector indexes Nx `nx.json` and `project.json` files and Angular `proxy.conf.json` files with line counts and SHA-256 hashes.
 
-**New in v0.2.1** Each first-task criterion links to the tests that verify it or explains the coverage gap. The renderer also checks that every command has an existing working directory inside the target Git working tree.
-
-The report renderer supports English and Thai headings. The collector reads the target repository, and the report presents setup and test commands for the developer to run.
+The renderer supports English and Thai headings. New briefs use report format 3 and older briefs still render. The report lists services and settings for the developer to confirm locally and displays the source-backed commands to run.
 
 ## Install from GitHub
 
@@ -56,10 +54,10 @@ npm run demo
 
 The demo analyzes [the sample order project](examples/order-platform/README.md) and uses a [checked-in brief input](examples/order-platform-brief.json), so you can run it without an agent or an API key.
 
-- Open `out/ONBOARDING.md` to see the project overview, local commands, and a first task about how checkout handles an unpaid order. Its acceptance criterion links to the checkout and fulfillment test command.
+- Open `out/ONBOARDING.md` to see the project overview, local commands, and a first task about an unpaid order. Its acceptance criterion links to the existing Vitest command and the expected test summary.
 - Open `out/evidence.json` to see the files and source references collected for the guide.
 
-To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.
+To run the focused test from the guide, use `npm test -- examples/order-platform/src/checkout.test.ts` and expect one file and two tests to pass. To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.
 
 ## Run the scripts directly
 
@@ -74,3 +72,7 @@ Run these commands from the skill directory. Use [SKILL.md](SKILL.md) with an ag
 The collector indexes Git-tracked files and unignored additions in the requested scope. It records the local snapshot, TypeScript declarations and static imports, and metadata for selected docs, manifests, configs, and SQL/Prisma files. It also records line counts and hashes for HTML templates, CSV fixtures, and shell scripts ending in `.sh`, `.bash`, `.zsh`, or `.ksh` so reports can cite them. Files larger than 256 KiB and symlinks are omitted. The collector reads source without running project code.
 
 Static import targets are resolved within the collected TypeScript files. For aliases, the collector uses TypeScript's `paths`, `baseUrl`, and `extends` handling. It checks the closest Nx `tsconfig.app.json`, `tsconfig.lib.json`, or test config that includes a file, with nearby `tsconfig.json` and `tsconfig.base.json` as fallbacks. Analyze from the workspace root to include shared configs and cross-project targets. Dynamic imports, sources outside the scope, and runtime resolution are outside this index.
+
+## Benchmark report quality
+
+The [first-day onboarding benchmark](benchmarks/README.md) includes the runner and scoring rubric used to compare Codex alone, v0.2.0, and v0.2.1 on pinned Helpdesk and Ghostfolio cases.

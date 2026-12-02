@@ -7,6 +7,7 @@ import { evidenceSchema, type Evidence } from "./schema.js";
 
 const sourceFile = /\.(?:ts|tsx|mts|cts)$/i;
 const tsConfigFile = /^tsconfig.*\.json$/;
+const workspaceConfigFiles = new Set(["nx.json", "project.json", "proxy.conf.json"]);
 const excluded = new Set([".git", "node_modules", "dist", "build", "coverage", "out"]);
 
 function classify(path: string): Evidence["files"][number]["kind"] | undefined {
@@ -20,7 +21,8 @@ function classify(path: string): Evidence["files"][number]["kind"] | undefined {
       ? "test" : "source";
   }
   if (name === "package.json") return "manifest";
-  if (name === ".gitignore" || tsConfigFile.test(name) || /^(?:(?:docker-)?compose.*\.ya?ml|Dockerfile(?:\..*)?)$/.test(name) ||
+  if (workspaceConfigFiles.has(name) || name === ".gitignore" || tsConfigFile.test(name) ||
+      /^(?:(?:docker-)?compose.*\.ya?ml|Dockerfile(?:\..*)?)$/.test(name) ||
       /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) return "config";
   if (/\.(?:md|mdx)$/i.test(name)) return "docs";
   if (/\.(?:sql|prisma)$/i.test(name)) return "schema";

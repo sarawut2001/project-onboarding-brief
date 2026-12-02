@@ -1,5 +1,5 @@
 {
-  "formatVersion": 2,
+  "formatVersion": 3,
   "title": "Order platform onboarding",
   "locale": "en",
   "overview": {
@@ -150,7 +150,11 @@
         ],
         "cwd": "../..",
         "command": "npm test -- examples/order-platform/src/checkout.test.ts",
-        "id": "checkout"
+        "id": "checkout",
+        "resultCheck": {
+          "kind": "summary",
+          "expected": "Look for 1 passed test file and 2 passed tests in the Vitest summary."
+        }
       }
     ],
     "criteria": [

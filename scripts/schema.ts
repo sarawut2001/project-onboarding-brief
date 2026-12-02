@@ -53,6 +53,23 @@ const claim = z.object({
 const componentId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const connection = claim.extend({ from: componentId, to: componentId });
 const command = claim.extend({ cwd: label, command: label });
+const startupRequirementDetails = claim.extend({ askTeam: label.optional() });
+const startupRequirement = z.discriminatedUnion("kind", [
+  startupRequirementDetails.extend({
+    kind: z.literal("file"),
+    path: path.refine((value) => !/^[a-z]:/i.test(value), "Expected a path relative to the Git root"),
+  }),
+  startupRequirementDetails.extend({ kind: z.literal("service") }),
+  startupRequirementDetails.extend({ kind: z.literal("configuration") }),
+]);
+const startupCommand = command.extend({ requirements: z.array(startupRequirement).optional() });
+const firstTaskTest = command.extend({
+  id: componentId.optional(),
+  resultCheck: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("jest-json"), minimumPassed: line.default(1) }),
+    z.object({ kind: z.literal("summary"), expected: label }),
+  ]).optional(),
+});
 const firstTaskCriterion = claim.extend({
   verification: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("tests"), ids: z.array(componentId).min(1) }),
@@ -66,22 +83,22 @@ const feature = z.object({
 });
 
 export const briefSchema = z.object({
-  formatVersion: z.literal(2).optional(),
+  formatVersion: z.union([z.literal(2), z.literal(3)]).optional(),
   title: label,
   locale: z.enum(["en", "th"]).optional(),
   overview: claim,
   stack: z.array(claim).min(1),
   localSetup: z.object({
     prerequisites: z.array(claim),
-    steps: z.array(command),
-    verification: command.optional(),
+    steps: z.array(startupCommand),
+    verification: startupCommand.optional(),
     blockers: z.array(label).default([]),
   }).optional(),
   firstTask: z.object({
     title: label,
     goal: label,
     files: z.array(claim).min(1),
-    tests: z.array(command.extend({ id: componentId.optional() })),
+    tests: z.array(firstTaskTest),
     criteria: z.array(firstTaskCriterion).default([]),
     blockers: z.array(label).default([]),
   }).optional(),
@@ -117,9 +134,9 @@ export const briefSchema = z.object({
     }
   }
 
-  if (brief.formatVersion === 2) {
+  if (brief.formatVersion !== undefined) {
     if (!brief.localSetup) {
-      ctx.addIssue({ code: "custom", path: ["localSetup"], message: "Version 2 requires local setup" });
+      ctx.addIssue({ code: "custom", path: ["localSetup"], message: `Version ${brief.formatVersion} requires local setup` });
     } else if (!brief.localSetup.steps.length && !brief.localSetup.blockers.length) {
       ctx.addIssue({
         code: "custom", path: ["localSetup", "blockers"],
@@ -128,7 +145,8 @@ export const briefSchema = z.object({
     }
     if (!brief.firstTask?.criteria.length) {
       ctx.addIssue({
-        code: "custom", path: ["firstTask", "criteria"], message: "Version 2 requires first-task acceptance criteria",
+        code: "custom", path: ["firstTask", "criteria"],
+        message: `Version ${brief.formatVersion} requires first-task acceptance criteria`,
       });
     }
   }
@@ -137,8 +155,16 @@ export const briefSchema = z.object({
   const testIds = new Set<string>();
   for (const [index, test] of brief.firstTask.tests.entries()) {
     const path = ["firstTask", "tests", index, "id"];
+    if (brief.formatVersion === 3 && test.resultCheck === undefined) {
+      ctx.addIssue({
+        code: "custom", path: ["firstTask", "tests", index, "resultCheck"],
+        message: "Version 3 requires a result check for each existing test command",
+      });
+    }
     if (test.id === undefined) {
-      if (brief.formatVersion === 2) ctx.addIssue({ code: "custom", path, message: "Version 2 requires a test ID" });
+      if (brief.formatVersion !== undefined) {
+        ctx.addIssue({ code: "custom", path, message: `Version ${brief.formatVersion} requires a test ID` });
+      }
       continue;
     }
     if (testIds.has(test.id)) {
