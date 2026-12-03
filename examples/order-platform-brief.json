@@ -152,8 +152,8 @@
         "command": "npm test -- examples/order-platform/src/checkout.test.ts",
         "id": "checkout",
         "resultCheck": {
-          "kind": "summary",
-          "expected": "Look for 1 passed test file and 2 passed tests in the Vitest summary."
+          "kind": "vitest-json",
+          "minimumPassed": 2
         }
       }
     ],

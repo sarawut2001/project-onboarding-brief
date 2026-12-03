@@ -17,7 +17,10 @@ ARMS = {
     "baseline": None,
     "v0.2.0": "049326247b8b8ba5110076a0e67895d1a79362eb",
     "v0.2.1": "b92e8077a1361b3d050faf3aa2ed799e085ac3dc",
+    "v0.2.2": "af7afc727a2bb729b7e2c104b3808709b548ff73",
+    "v0.2.3": None,  # Resolved from --candidate-ref when selected.
 }
+DEFAULT_ARMS = ("baseline", "v0.2.1", "v0.2.2")
 CASES = {
     "helpdesk": (
         "10c24bbd5a188b5cef284c5e6b8cbfe2b2c47158",
@@ -56,10 +59,9 @@ def checkout(source, commit, destination):
     assert not run_checked(["git", "status", "--porcelain"], destination)
 
 
-def run_arm(case, arm, target, skills, output, model, effort, timeout):
+def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeout):
     folder = output / case / arm
     folder.mkdir(parents=True)
-    skill = skills.get(arm)
     instructions = (
         f"The task repository is {target}. Write only under {folder}. "
         "Use only the task repository and your assigned output directory as evidence. "
@@ -118,6 +120,7 @@ def run_arm(case, arm, target, skills, output, model, effort, timeout):
         except json.JSONDecodeError:
             continue
     turns = [event for event in events if event.get("type") == "turn.completed"]
+    failures = [event.get("error", {}).get("message") for event in events if event.get("type") == "turn.failed"]
     installed_skill_accesses = [
         event["item"].get("command", "")
         for event in events
@@ -135,10 +138,11 @@ def run_arm(case, arm, target, skills, output, model, effort, timeout):
         "case": case,
         "arm": arm,
         "target_commit": CASES[case][0],
-        "skill_commit": ARMS[arm],
+        "skill_commit": skill_commit,
         "model": model,
         "effort": effort,
         "exit_code": code,
+        "turn_error": failures[-1] if failures else None,
         "wall_seconds": round(time.monotonic() - start, 1),
         "usage": turns[-1].get("usage") if turns else None,
         "session_id": next((event["thread_id"] for event in events if event.get("type") == "thread.started"), None),
@@ -162,12 +166,26 @@ def main():
     parser.add_argument("--jobs", type=int, choices=range(1, 7), default=1)
     parser.add_argument("--case", action="append", choices=CASES, help="Only run these cases")
     parser.add_argument("--arm", action="append", choices=ARMS, help="Only run these arms")
+    parser.add_argument("--candidate-ref", help="Local Git ref or commit for the v0.2.3 arm")
     parser.add_argument("--timeout", type=int, default=600, help="Per-session timeout in seconds")
     args = parser.parse_args()
+    cases = args.case or list(CASES)
+    arms = args.arm or DEFAULT_ARMS
+    skill_commits = {arm: ARMS[arm] for arm in arms}
+    if "v0.2.3" in skill_commits:
+        if not args.candidate_ref:
+            parser.error("--arm v0.2.3 requires --candidate-ref")
+        try:
+            commit = run_checked(["git", "rev-parse", "--verify", "--end-of-options", f"{args.candidate_ref}^{{commit}}"], ROOT)
+            package = json.loads(run_checked(["git", "show", f"{commit}:package.json"], ROOT))
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            parser.error("--candidate-ref must resolve to a local commit with a valid package.json")
+        if not isinstance(package, dict) or package.get("version") != "0.2.3":
+            parser.error("--candidate-ref must point to a project-onboarding-brief v0.2.3 commit")
+        skill_commits["v0.2.3"] = commit
+
     output = args.output.resolve()
     output.mkdir(parents=True)
-    cases = args.case or list(CASES)
-    arms = args.arm or list(ARMS)
     metadata = {
         "codex": run_checked(["codex", "--version"]),
         "node": run_checked(["node", "--version"]),
@@ -177,13 +195,13 @@ def main():
         "timeout_seconds": args.timeout,
         "cases": cases,
         "arms": arms,
+        "skill_commits": skill_commits,
     }
     (output / "study.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
     print("Preparing pinned skill builds and target checkouts", flush=True)
     skills = {}
-    for arm in arms:
-        commit = ARMS[arm]
+    for arm, commit in skill_commits.items():
         if commit:
             folder = output / "_inputs" / arm
             checkout(ROOT, commit, folder)
@@ -202,7 +220,10 @@ def main():
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         sessions = [
-            pool.submit(run_arm, case, arm, target, skills, output, args.model, args.effort, args.timeout)
+            pool.submit(
+                run_arm, case, arm, target, skills.get(arm), skill_commits[arm],
+                output, args.model, args.effort, args.timeout,
+            )
             for case, arm, target in jobs
         ]
         results = [session.result() for session in sessions]

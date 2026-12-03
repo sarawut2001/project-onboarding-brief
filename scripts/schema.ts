@@ -54,19 +54,29 @@ const componentId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const connection = claim.extend({ from: componentId, to: componentId });
 const command = claim.extend({ cwd: label, command: label });
 const startupRequirementDetails = claim.extend({ askTeam: label.optional() });
+const startupFilePath = path.refine((value) => !/^[a-z]:/i.test(value), "Expected a path relative to the Git root");
 const startupRequirement = z.discriminatedUnion("kind", [
   startupRequirementDetails.extend({
     kind: z.literal("file"),
-    path: path.refine((value) => !/^[a-z]:/i.test(value), "Expected a path relative to the Git root"),
+    path: startupFilePath,
   }),
   startupRequirementDetails.extend({ kind: z.literal("service") }),
   startupRequirementDetails.extend({ kind: z.literal("configuration") }),
 ]);
 const startupCommand = command.extend({ requirements: z.array(startupRequirement).optional() });
 const firstTaskTest = command.extend({
+  command: z.union([
+    label,
+    z.object({
+      kind: z.literal("npm-script"),
+      name: z.string().regex(/^[a-z\d][\w.:-]*$/i),
+      args: z.array(z.string().refine((arg) => !/[\u0000-\u001f\u007f]/.test(arg), "Expected a shell argument")).default([]),
+    }),
+  ]),
   id: componentId.optional(),
   resultCheck: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("jest-json"), minimumPassed: line.default(1) }),
+    z.object({ kind: z.literal("vitest-json"), minimumPassed: line.default(1) }),
     z.object({ kind: z.literal("summary"), expected: label }),
   ]).optional(),
 });
@@ -90,7 +100,7 @@ export const briefSchema = z.object({
   stack: z.array(claim).min(1),
   localSetup: z.object({
     prerequisites: z.array(claim),
-    steps: z.array(startupCommand),
+    steps: z.array(startupCommand.extend({ creates: z.array(startupFilePath).optional() })),
     verification: startupCommand.optional(),
     blockers: z.array(label).default([]),
   }).optional(),

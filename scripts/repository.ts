@@ -58,6 +58,7 @@ export function validateCommandDirectory(root: string, gitRoot: string, cwd: str
   if (repositoryRoot(actual) !== gitRoot) {
     throw new Error(`Command working directory belongs to a different Git working tree: ${cwd}`);
   }
+  return actual;
 }
 
 export function startupFileStatus(gitRoot: string, path: string): "present" | "missing" | "unavailable" {

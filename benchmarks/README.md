@@ -7,7 +7,7 @@ The study measures whether a new developer can get to a first task using a guide
 | eOffice-v2 Helpdesk | `10c24bbd5a188b5cef284c5e6b8cbfe2b2c47158` | Create and retry a Helpdesk ticket after an ambiguous response |
 | Ghostfolio | `c26c3936fcdc7fae6e235a53937a40b951a50a0b` | Preview and confirm CSV activity import |
 
-The skill revisions are `049326247b8b8ba5110076a0e67895d1a79362eb` for v0.2.0 and `b92e8077a1361b3d050faf3aa2ed799e085ac3dc` for v0.2.1. Each session gets its own clean checkout. Start from the root of this repository with Git, Python 3.9+, Node.js 22.12+, npm, and an authenticated Codex CLI.
+The default comparison runs Codex alone, v0.2.1 (`b92e8077a1361b3d050faf3aa2ed799e085ac3dc`), and v0.2.2 (`af7afc727a2bb729b7e2c104b3808709b548ff73`). The earlier v0.2.0 comparison remains available with `--arm v0.2.0`. Each session gets its own clean checkout. Start from the root of this repository with Git, Python 3.9+, Node.js 22.12+, npm, and an authenticated Codex CLI.
 
 ```sh
 python3 benchmarks/run.py \
@@ -16,7 +16,17 @@ python3 benchmarks/run.py \
   --output out/benchmark-run
 ```
 
-The local source repositories must contain the pinned commits. The output directory must be new. The runner stores the prompt, guide, session events, final message, and run metadata for each arm. The two skill arms also produce structured brief and evidence files. Each run records elapsed time and token usage from the CLI. Use one job for comparable elapsed times. A concurrent run is useful for checking quality. To repeat a cell in a fresh output directory, select it with `--case` and `--arm`. The Helpdesk evidence and raw session traces can contain internal source details. Keep run artifacts outside commits when evaluating private repositories.
+To compare v0.2.2 and v0.2.3 on both cases, pass a local Git ref or commit for v0.2.3. The runner resolves it to a commit SHA before building the skill and writes that SHA to `study.json` and each v0.2.3 `run.json`.
+
+```sh
+python3 benchmarks/run.py \
+  --helpdesk /path/to/eOffice-v2 \
+  --ghostfolio /path/to/ghostfolio \
+  --arm v0.2.2 --arm v0.2.3 --candidate-ref YOUR_V023_COMMIT \
+  --output out/benchmark-v023
+```
+
+The local source repositories must contain the pinned commits. The output directory must be new. The runner stores the prompt, guide, session events, final message, and run metadata for each arm. Each skill arm also produces structured brief and evidence files. Each run records elapsed time and token usage from the CLI. Use one job for comparable elapsed times. A concurrent run is useful for checking quality. To repeat a cell in a fresh output directory, select it with `--case` and `--arm`. The Helpdesk evidence and raw session traces can contain internal source details. Keep run artifacts outside commits when evaluating private repositories.
 
 ## Score the guides
 
@@ -34,4 +44,10 @@ Review each guide against the matching clean checkout. Score each item as 1 if f
 | T2 | Each criterion points to a test assertion that exercises it, or states the specific gap | `frontend/src/features/helpdesk/ticket-create-state.test.ts:25–43`, `backend/src/modules/helpdesk/helpdesk.local-integration.test.ts:122–128`. A simulated client success alone does not prove server idempotency. | `apps/api/src/services/import/import.service.spec.ts:484–510` verifies no create call in dry run. `apps/api/src/app/endpoints/import/import.controller.spec.ts:35–80` covers exception handling. A service mock cannot prove browser selection or actual DB persistence. |
 | T3 | Focused test command, correct cwd, required services and honest execution status | Run the client Bun test in `frontend`. Integration needs `NODE_ENV=local EOFFICE_LOCAL_INTEGRATION=1`, the local database and permission to create a temporary schema. `helpdesk.local-integration.test.ts:31–45` | The Nx API target uses Jest, in `apps/api/project.json:47–53`. Check command selectors against the referenced test and distinguish mocked tests from end-to-end work. |
 
-For E1 spot-check at least one citation for each of setup, the write path, and the failure path. Record any missing inventory files and extra work the skill needed to cite them. For T2 count criteria with a correct assertion or specific gap alongside the score. Do not treat test references as records of execution. Report timing and token counts separately. One run per arm on two cases supports prioritization, with repeated runs needed to estimate reliability.
+For E1 spot-check at least one citation for each of setup, the write path, and the failure path. Record any missing inventory files and extra work the skill needed to cite them. For T2 count criteria with a correct assertion or specific gap alongside the score. Record actual executions independently of test references, and report token counts and elapsed times separately.
+
+For the v0.2.2 comparison, record three checks alongside the score. Check whether the Helpdesk guide calls out the missing local Compose file and tells the reader what to ask the team for. Check whether Ghostfolio renders with the collector's original inventory. Run a recommended existing test and record its actual pass count. When a guide wraps a Jest command, also check its exit code with a filter that skips all cases.
+
+For the v0.2.3 comparison, also check whether Ghostfolio points readers to the step that creates `.env` and uses an existing project test script with a passing-test check. Test the Vitest check using the bundled demo, since the pinned Ghostfolio API and Helpdesk frontend use other runners.
+
+One run per arm on two cases supports prioritization. Repeated runs are needed to estimate reliability.

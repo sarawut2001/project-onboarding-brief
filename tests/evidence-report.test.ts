@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectEvidence } from "../scripts/collect-repo.js";
-import { renderReport } from "../scripts/render-report.js";
+import { renderReport, verifyFinalReport } from "../scripts/render-report.js";
 import { briefSchema } from "../scripts/schema.js";
 
 const exampleBrief = briefSchema.parse(
@@ -155,7 +155,8 @@ import "package-without-local-source";`);
     expect(report).toContain("../examples/sample/README.md#L18");
     expect(report).toContain("รายงานนี้ไม่มีผลรันเทสต์");
     expect(report).toContain("### เทสต์เดิมที่รันได้เลย");
-    expect(report).toContain("Look for 1 passed test file and 2 passed tests");
+    expect(report).toContain('--reporter=json --outputFile="$test_report"');
+    expect(report).toContain('"$test_report" 2 Vitest');
     expect(report).toContain("[เทสต์ 1](#first-task-test-checkout)");
     expect(report).toContain('<a id="first-task-test-checkout"></a>');
     expect(report).not.toContain("## สถานะฟีเจอร์");
@@ -222,6 +223,8 @@ import "package-without-local-source";`);
     expect(blocked).toContain("**Configuration · confirm locally** · Set DB\\_USER");
     expect(blocked).toContain("**Command blocked by a required file** `docker compose up -d database`");
     expect(blocked).not.toContain("~~~sh\ndocker compose up -d database");
+    expect(blocked).not.toContain("#startup-step-");
+    expect(() => verifyFinalReport(scope, inventory, briefSchema.parse(brief), output, blocked)).not.toThrow();
 
     const compose = join(root, "docker-compose.yml");
     writeFileSync(compose, "private-local-value\n");
@@ -238,6 +241,55 @@ import "package-without-local-source";`);
     symlinkSync(join(external, "compose.yml"), compose);
     expect(render()).toContain("**File · could not verify** `docker-compose.yml`");
     expect(render()).toContain("**Command blocked by a required file**");
+  });
+
+  it("links missing files to an earlier setup step that can create them", () => {
+    const { root, scope } = sampleRepo();
+    const brief = structuredClone(exampleBrief);
+    const step = brief.localSetup!.steps[0];
+    const requirement = {
+      kind: "file" as const, path: ".env", text: "Compose loads local settings.", status: "observed" as const,
+      evidence: step.evidence, askTeam: "The local settings file.",
+    };
+    const prepare = {
+      ...step, command: "cp .env.example .env", creates: [".env"],
+      requirements: [{ ...requirement, path: ".env.example", askTeam: "The environment template." }],
+    };
+    const compose = { ...step, command: "docker compose up -d", requirements: [requirement] };
+    brief.localSetup!.steps = [prepare, compose];
+    brief.localSetup!.verification = { ...compose, command: "docker compose ps" };
+    const template = join(root, ".env.example");
+    writeFileSync(template, "PORT=3000\n");
+    const inventory = collectEvidence(scope);
+    const output = join(root, "guide.md");
+    const render = () => renderReport(scope, inventory, briefSchema.parse(brief), output);
+
+    const planned = render();
+    expect(planned).toContain('<a id="startup-step-1"></a>\n\n### Setup step 1');
+    expect(planned).toContain("**File · prepare first** `.env` · [Complete setup step 1 first](#startup-step-1)");
+    expect(planned).toContain("~~~sh\ndocker compose up -d\n~~~");
+    expect(planned).not.toContain("The local settings file.");
+
+    const anchor = '<a id="startup-step-1"></a>';
+    const reference = "`.env` · [Complete setup step 1 first](#startup-step-1)";
+    const polished = planned.replace(/^# .+/m, "# Local onboarding guide")
+      .replace(`- **File · prepare first** ${reference}`, `| Compose | ${reference} |`);
+    const check = (markdown: string) => verifyFinalReport(scope, inventory, briefSchema.parse(brief), output, markdown);
+    expect(() => check(polished)).not.toThrow();
+    expect(() => check(polished.replace(inventory.snapshot.commit!, inventory.snapshot.commit!.slice(0, 7))))
+      .toThrow("Restore the generated snapshot header");
+    expect(() => check(polished.replace(anchor, ""))).toThrow("Keep this setup anchor once");
+    expect(() => check(polished.replace(reference, "`.env`"))).toThrow("Keep 2 occurrence(s)");
+
+    brief.localSetup!.steps = [compose, prepare];
+    expect(render()).toContain("**Command blocked by a required file** `docker compose up -d`");
+    brief.localSetup!.steps = [prepare, compose];
+    rmSync(template);
+    expect(render()).toContain("**Command blocked by a required file** `docker compose up -d`");
+
+    writeFileSync(join(root, ".env"), "PORT=3000\n");
+    expect(render()).toContain("**File · found** `.env`");
+    expect(render()).not.toContain("[Complete setup step 1 first]");
   });
 
   it("requires verifiable first-task criteria in new briefs and accepts legacy inputs", () => {
@@ -263,19 +315,44 @@ import "package-without-local-source";`);
     expect(report).not.toContain("#first-task-test-");
   });
 
-  it.skipIf(process.platform === "win32")("runs the generated Jest check and rejects an all-skipped result", () => {
+  it("looks for the selected npm test script in the command working directory", () => {
+    const { root, scope } = sampleRepo();
+    const brief = structuredClone(exampleBrief);
+    const test = brief.firstTask!.tests[0];
+    test.cwd = "../..";
+    test.command = { kind: "npm-script", name: "test:api", args: [] };
+    test.resultCheck = { kind: "summary", expected: "Look for at least one passing test." };
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "test:api": "vitest run" } }));
+    const inventory = collectEvidence(scope);
+    const render = () => renderReport(scope, inventory, briefSchema.parse(brief), join(root, "guide.md"));
+
+    expect(render()).toContain("~~~sh\nnpm run test:api\n~~~");
+    test.resultCheck = { kind: "jest-json", minimumPassed: 1 };
+    expect(render()).toContain('npm run test:api -- --json --outputFile="$test_report"');
+    test.resultCheck = { kind: "vitest-json", minimumPassed: 1 };
+    expect(render()).toContain('npm run test:api -- --reporter=json --outputFile="$test_report"');
+    test.cwd = ".";
+    expect(() => render()).toThrow('npm script "test:api" is not declared in examples/sample/package.json');
+  });
+
+  it.skipIf(process.platform === "win32")("runs the declared npm script with the Jest check and rejects an all-skipped result", () => {
     const { root, scope } = sampleRepo();
     const brief = structuredClone(exampleBrief);
     const task = brief.firstTask!;
     task.tests[0].cwd = ".";
-    task.tests[0].command = "node jest-fixture.cjs";
+    task.tests[0].command = { kind: "npm-script", name: "test:api", args: ["--testNamePattern", "team's retry"] };
     task.tests[0].resultCheck = { kind: "jest-json", minimumPassed: 2 };
     task.criteria.push({
       ...task.criteria[0],
       text: "A second pending attempt also leaves the queue empty.",
       verification: { kind: "missing", reason: "Add a case that checks two consecutive pending attempts." },
     });
+    const manifestPath = join(scope, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.scripts = { ...manifest.scripts, "test:api": "node jest-fixture.cjs" };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
     writeFileSync(join(scope, "jest-fixture.cjs"), [
+      'if (process.argv[2] !== "--testNamePattern" || process.argv[3] !== "team\'s retry") process.exit(23);',
       'const flag = process.argv.find((argument) => argument.startsWith("--outputFile="));',
       'if (process.env.POB_JEST_RESULT) {',
       '  require("node:fs").writeFileSync(flag.slice("--outputFile=".length), process.env.POB_JEST_RESULT);',
