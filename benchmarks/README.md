@@ -51,3 +51,29 @@ For the v0.2.2 comparison, record three checks alongside the score. Check whethe
 For the v0.2.3 comparison, also check whether Ghostfolio points readers to the step that creates `.env` and uses an existing project test script with a passing-test check. Test the Vitest check using the bundled demo, since the pinned Ghostfolio API and Helpdesk frontend use other runners.
 
 One run per arm on two cases supports prioritization. Repeated runs are needed to estimate reliability.
+
+## v0.2.4 public comparison
+
+The [locked protocol](market-v024.md) compares Codex alone, the published v0.2.3, and ECC Codebase Onboarding across three fresh sessions per tool and repository. Ghostfolio and Nest TypeScript Starter are the public targets. Use local clones that contain the pinned commits listed in the protocol.
+
+```sh
+python3 benchmarks/run_market.py \
+  --ghostfolio /path/to/ghostfolio \
+  --nest /path/to/typescript-starter \
+  --ecc /path/to/ECC \
+  --output out/benchmark-v024-market --jobs 6
+```
+
+Use a new output directory for a repeat. Each run stores the locked prompts, rubric, skill revisions, reports, and execution logs. Use `--jobs 1` for a serial experiment when elapsed-time comparison matters.
+
+Run the six candidate sessions from a local ref at the v0.2.4 release commit. Use Codex CLI 0.172.0 for comparison with the original study and Node.js 22.23.5 when evaluating the test commands.
+
+```sh
+python3 benchmarks/run_market.py \
+  --ghostfolio /path/to/ghostfolio \
+  --nest /path/to/typescript-starter \
+  --candidate-ref YOUR_V024_COMMIT \
+  --output out/benchmark-v024-candidate --jobs 6
+```
+
+See the [24-run comparison and evaluation notes](market-v024-results.md).

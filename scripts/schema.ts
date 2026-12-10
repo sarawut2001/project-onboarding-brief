@@ -64,6 +64,10 @@ const startupRequirement = z.discriminatedUnion("kind", [
   startupRequirementDetails.extend({ kind: z.literal("configuration") }),
 ]);
 const startupCommand = command.extend({ requirements: z.array(startupRequirement).optional() });
+const expectedTests = z.array(z.object({
+  path,
+  fullName: z.string().refine((name) => name.trim().length > 0, "Expected the full test name"),
+})).min(1).optional();
 const firstTaskTest = command.extend({
   command: z.union([
     label,
@@ -75,8 +79,8 @@ const firstTaskTest = command.extend({
   ]),
   id: componentId.optional(),
   resultCheck: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("jest-json"), minimumPassed: line.default(1) }),
-    z.object({ kind: z.literal("vitest-json"), minimumPassed: line.default(1) }),
+    z.object({ kind: z.literal("jest-json"), minimumPassed: line.default(1), expectedTests }),
+    z.object({ kind: z.literal("vitest-json"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("summary"), expected: label }),
   ]).optional(),
 });

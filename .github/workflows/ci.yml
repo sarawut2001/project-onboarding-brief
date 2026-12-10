@@ -22,4 +22,8 @@ jobs:
       - name: Tests
         run: npm test
       - name: Demo
-        run: npm run demo
+        run: |
+          npm run demo
+          npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --check --strict
+      - name: Verify generated test outcomes
+        run: node tests/check-demo-test-command.mjs

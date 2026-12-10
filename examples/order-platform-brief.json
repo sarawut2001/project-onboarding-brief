@@ -153,7 +153,17 @@
         "id": "checkout",
         "resultCheck": {
           "kind": "vitest-json",
-          "minimumPassed": 2
+          "minimumPassed": 2,
+          "expectedTests": [
+            {
+              "path": "src/checkout.test.ts",
+              "fullName": "checkout to fulfillment creates a shipping label for a paid order"
+            },
+            {
+              "path": "src/checkout.test.ts",
+              "fullName": "checkout to fulfillment does not save or enqueue an unpaid order"
+            }
+          ]
         }
       }
     ],

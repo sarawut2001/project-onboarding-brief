@@ -14,47 +14,184 @@ function inlineCode(text: string): string {
   return `${fence}${padding}${text}${padding}${fence}`;
 }
 
+function startupAnchor(step: number): string {
+  return `<a id="startup-step-${step}"></a>`;
+}
+
+function startupCommandBlocks(lines: string[], heading: string, blockedLabel: string) {
+  const blocks: Array<{ commands: string[]; before: string[] }> = [];
+  let inSetup = false;
+  let before: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trim();
+    const fence = lines[index].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      const [, marker, info] = fence;
+      const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+      const start = index + 1;
+      while (++index < lines.length && !closing.test(lines[index])) { /* Skip fenced content. */ }
+      if (inSetup && index < lines.length && /^(?:sh|bash|shell|zsh)?$/.test(info.trim())) {
+        blocks.push({ commands: lines.slice(start, index).map((command) => command.trim()), before });
+        before = [];
+      }
+      continue;
+    }
+    if (/^#{1,2}\s/.test(line)) {
+      if (inSetup) break;
+      inSetup = line === heading;
+    } else if (inSetup && /^#{3,6}\s/.test(line)) {
+      // The renderer places an anchor immediately before the heading it labels.
+      const adjacentAnchor = before.at(-1);
+      before = adjacentAnchor?.startsWith('<a id="startup-step-') ? [adjacentAnchor] : [];
+    } else if (inSetup && line.startsWith(`**${blockedLabel}** `)) {
+      blocks.push({ commands: [line], before });
+      before = [];
+    } else if (inSetup && line) {
+      before.push(line);
+    }
+  }
+  return blocks;
+}
+
 function diagramLabel(text: string): string {
   return text.replace(/["#&<>;`]/g, " ");
 }
 
 type FirstTaskTest = NonNullable<Brief["firstTask"]>["tests"][number];
-type NpmScript = Exclude<FirstTaskTest["command"], string>;
 type JsonResultCheck = Exclude<NonNullable<FirstTaskTest["resultCheck"]>, { kind: "summary" }>;
+
+export interface RenderOptions {
+  strict?: boolean;
+}
+
+const packageRunners = new Set(["npm", "bun", "pnpm"]);
+const envAssignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function declaredScriptCalls(command: string): Array<{ runner: string; name: string }> {
+  const calls: Array<{ runner: string; name: string }> = [];
+  let token = "";
+  let segment: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  const pushToken = () => {
+    if (token) {
+      segment.push(token);
+      token = "";
+    }
+  };
+  const flushSegment = () => {
+    pushToken();
+    let index = 0;
+    while (index < segment.length && envAssignment.test(segment[index])) index++;
+    const [runner, subcommand, scriptName] = segment.slice(index);
+    if (runner && packageRunners.has(runner) && (subcommand === "run" || subcommand === "run-script") &&
+        scriptName && /^[a-z\d][\w.:-]*$/i.test(scriptName)) {
+      calls.push({ runner, name: scriptName });
+    }
+    segment = [];
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (escaped) {
+      token += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "(" || ch === ")") {
+      flushSegment();
+      if (ch === "|" && command[i + 1] === "|") i++;
+      continue;
+    }
+    if (ch === "&" && command[i + 1] === "&") {
+      flushSegment();
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushToken();
+      continue;
+    }
+    token += ch;
+  }
+  flushSegment();
+  return calls;
+}
 
 function shellArgument(value: string): string {
   return /^[\w./:=@+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-function npmScriptCommand(cwd: string, gitRoot: string, script: NpmScript, forwardOptions: boolean): string {
+function readPackageScripts(
+  cwd: string,
+  gitRoot: string,
+  optional = false,
+): { manifestPath: string; scripts: Record<string, unknown> | undefined } | undefined {
   const manifestPath = relative(gitRoot, resolve(cwd, "package.json")).split(sep).join("/");
+  let manifestText: string;
+  try {
+    manifestText = readEvidenceFile(gitRoot, manifestPath).text;
+  } catch (error) {
+    if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
+  }
   let manifest: { scripts?: Record<string, unknown> } | null;
   try {
-    manifest = JSON.parse(readEvidenceFile(gitRoot, manifestPath).text);
+    manifest = JSON.parse(manifestText);
   } catch (error) {
     throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
   }
   const scripts = manifest?.scripts;
-  const scriptBody = scripts && typeof scripts === "object" && !Array.isArray(scripts) && Object.hasOwn(scripts, script.name)
-    ? scripts[script.name] : undefined;
-  if (typeof scriptBody !== "string" || !scriptBody.trim()) {
-    throw new Error(`npm script "${script.name}" is not declared in ${manifestPath}`);
-  }
-  const args = script.args.length || forwardOptions ? ["--", ...script.args.map(shellArgument)] : [];
-  return ["npm", "run", script.name, ...args].join(" ");
+  return {
+    manifestPath,
+    scripts: scripts && typeof scripts === "object" && !Array.isArray(scripts) ? scripts : undefined,
+  };
 }
 
-function checkJsonTestResults(command: string, check: JsonResultCheck): string {
+function assertDeclaredScript(
+  manifestPath: string,
+  scripts: Record<string, unknown> | undefined,
+  name: string,
+  runner = "npm",
+) {
+  const scriptBody = scripts && Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+  if (typeof scriptBody !== "string" || !scriptBody.trim()) {
+    throw new Error(`${runner} script "${name}" is not declared in ${manifestPath}`);
+  }
+}
+
+function checkJsonTestResults(command: string, check: JsonResultCheck, root: string, cwd: string): string {
   const jest = check.kind === "jest-json";
   const runner = jest ? "Jest" : "Vitest";
   const reporterFlag = jest ? "--json" : "--reporter=json";
+  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
+    path: relative(cwd, resolve(root, path)).split(sep).join("/"),
+    fullName,
+  }));
+  const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
   return [
     "(",
     "  test_report=$(mktemp) || exit 1",
     "  trap 'rm -f \"$test_report\"' 0",
     `  ${command} ${reporterFlag} --outputFile="$test_report" &&`,
-    `  node --input-type=commonjs - "$test_report" ${check.minimumPassed} ${runner} <<'CHECK_TEST_RESULTS'`,
-    'const [file, minimum, runner] = process.argv.slice(2);',
+    `  node --input-type=commonjs - "$test_report" ${check.minimumPassed} ${runner}${identityArgument} <<'CHECK_TEST_RESULTS'`,
+    'const [file, minimum, runner, expectedTestsJson] = process.argv.slice(2);',
     'let result;',
     'try {',
     '  result = JSON.parse(require("node:fs").readFileSync(file, "utf8"));',
@@ -67,6 +204,23 @@ function checkJsonTestResults(command: string, check: JsonResultCheck): string {
     '  console.error(`${runner} reported ${passed ?? "unknown"} passing tests. Expected at least ${minimum} and a successful run.`);',
     '  process.exit(1);',
     '}',
+    ...(expectedTests ? [
+      'const { resolve } = require("node:path");',
+      'const suites = Array.isArray(result.testResults) ? result.testResults : [];',
+      'const missing = JSON.parse(expectedTestsJson).filter(({ path, fullName }) =>',
+      '  !suites.some((suite) => typeof suite?.name === "string" && resolve(suite.name) === resolve(path) &&',
+      '    Array.isArray(suite.assertionResults) && suite.assertionResults.some((test) =>',
+      '      test?.status === "passed" && test.fullName === fullName',
+      '    )',
+      '  )',
+      ');',
+      'if (missing.length) {',
+      '  for (const { path, fullName } of missing) {',
+      '    console.error(`Expected test did not pass in ${path}: ${fullName}`);',
+      '  }',
+      '  process.exit(1);',
+      '}',
+    ] : []),
     'console.log(`Verified ${passed} passing tests.`);',
     "CHECK_TEST_RESULTS",
     ")",
@@ -137,9 +291,13 @@ const labels = {
 } as const;
 
 function buildReport(
-  directory: string, inventory: Evidence, brief: Brief, output: string,
+  directory: string, inventory: Evidence, brief: Brief, output: string, renderOptions?: RenderOptions,
 ) {
+  if (renderOptions?.strict && brief.formatVersion !== 3) {
+    throw new Error("Strict mode requires formatVersion 3.");
+  }
   const copy = labels[brief.locale ?? "en"];
+  const blockedCommand = (command: string) => `**${copy.commandBlocked}** ${inlineCode(command)}`;
   const { root, gitRoot, snapshot } = openRepository(directory);
   if (Object.entries(snapshot).some(([key, value]) =>
     inventory.snapshot[key as keyof Evidence["snapshot"]] !== value)) {
@@ -180,23 +338,48 @@ function buildReport(
     options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: JsonResultCheck }): string[] {
     const cwd = validateCommandDirectory(root, gitRoot, item.cwd);
     const { startup, resultCheck } = options ?? {};
-    const command = typeof item.command === "string" ? item.command
-      : npmScriptCommand(cwd, gitRoot, item.command, resultCheck !== undefined);
+    let packageScripts: ReturnType<typeof readPackageScripts>;
+    const ensureDeclaredScript = (runner: string, name: string, optional: boolean) => {
+      packageScripts ??= readPackageScripts(cwd, gitRoot, optional);
+      if (packageScripts) {
+        assertDeclaredScript(packageScripts.manifestPath, packageScripts.scripts, name, runner);
+      }
+    };
+    let command: string;
+    if (typeof item.command === "string") {
+      if (renderOptions?.strict) {
+        for (const call of declaredScriptCalls(item.command)) {
+          ensureDeclaredScript(call.runner, call.name, true);
+        }
+      }
+      command = item.command;
+    } else {
+      ensureDeclaredScript("npm", item.command.name, false);
+      const args = item.command.args.length || resultCheck !== undefined
+        ? ["--", ...item.command.args.map(shellArgument)] : [];
+      command = ["npm", "run", item.command.name, ...args].join(" ");
+    }
     const details = [
       claim(item), "", `**${copy.workingDirectory}** ${escapeMarkdown(item.cwd === "." ? copy.root : item.cwd)}`, "",
       ...(startup?.rows.length ? [`**${copy.beforeCommand}**`, "", ...startup.rows, ""] : []),
     ];
-    if (startup?.blocked) return [...details, `**${copy.commandBlocked}** ${inlineCode(command)}`, ""];
+    if (startup?.blocked) return [...details, blockedCommand(command), ""];
 
-    const script = resultCheck ? checkJsonTestResults(command, resultCheck) : command;
+    const script = resultCheck ? checkJsonTestResults(command, resultCheck, root, cwd) : command;
     const fence = "~".repeat(Math.max(3, ...Array.from(script.matchAll(/~+/g), ([run]) => run.length + 1)));
     return [...details, `${fence}sh`, script, fence, ""];
   }
 
   const fileProducers = new Map<string, number>();
-  const preparationLinks = new Map<string, { anchor: string; count: number }>();
+  const requiredSetupSteps = new Set<number>();
+  const startupSteps: Array<{
+    command: string;
+    commandLine: string;
+    links: Map<string, { producer: number; count: number }>;
+  }> = [];
 
   function showStartupCommand(item: StartupCommand, stepNumber?: number): string[] {
+    const links = new Map<string, { producer: number; count: number }>();
     const checks = (item.requirements ?? []).map((requirement) => {
       const path = requirement.kind === "file" ? requirement.path : undefined;
       const status = path === undefined ? undefined : startupFileStatus(gitRoot, path);
@@ -208,10 +391,8 @@ function buildReport(
       const preparation = producer === undefined ? "" : ` · [${copy.completeStep(producer)}](#startup-step-${producer})`;
       if (producer !== undefined) {
         const reference = `${file.trimStart()}${preparation}`;
-        preparationLinks.set(reference, {
-          anchor: `<a id="startup-step-${producer}"></a>`,
-          count: (preparationLinks.get(reference)?.count ?? 0) + 1,
-        });
+        requiredSetupSteps.add(producer);
+        links.set(reference, { producer, count: (links.get(reference)?.count ?? 0) + 1 });
       }
       const request = requirement.askTeam && status !== "present" && producer === undefined
         ? ` · **${copy.askTeam}** ${escapeMarkdown(requirement.askTeam)}` : "";
@@ -221,6 +402,8 @@ function buildReport(
       };
     });
     const blocked = checks.some((check) => check.blocked);
+    const commandLine = blocked ? blockedCommand(item.command) : item.command;
+    startupSteps.push({ command: item.command, commandLine, links });
     const command = showCommand(item, { startup: { rows: checks.map(({ row }) => row), blocked } });
     if (stepNumber === undefined || !item.creates?.length) return command;
 
@@ -229,7 +412,7 @@ function buildReport(
         if (!fileProducers.has(path)) fileProducers.set(path, stepNumber);
       }
     }
-    return [`<a id="startup-step-${stepNumber}"></a>`, "", `### ${copy.setupStep} ${stepNumber}`, "", ...command];
+    return [startupAnchor(stepNumber), "", `### ${copy.setupStep} ${stepNumber}`, "", ...command];
   }
 
   function showBlockers(blockers: string[]): string[] {
@@ -245,10 +428,35 @@ function buildReport(
   const { localSetup, firstTask } = brief;
   const separateTests = brief.formatVersion === 3;
   const testNumbers = new Map(firstTask?.tests.map(({ id }, index) => [id, index + 1]));
+  const testsById = new Map(
+    firstTask?.tests.flatMap((test) => (test.id ? [[test.id, test]] : [])) ?? [],
+  );
   const testGaps = separateTests ? firstTask?.criteria.flatMap(({ verification }, index) =>
     verification.kind === "missing"
       ? [`<a id="first-task-gap-${index + 1}"></a>`, "", escapeMarkdown(verification.reason), ""]
       : []) ?? [] : [];
+
+  function verifyFirstTaskCriteria() {
+    if (!firstTask) return;
+    const citesTestFile = (refs: Citation[]) =>
+      refs.some((ref) => files.get(ref.path)?.kind === "test");
+    for (const [index, criterion] of firstTask.criteria.entries()) {
+      if (criterion.verification.kind !== "tests") continue;
+      if (!citesTestFile(criterion.evidence)) {
+        throw new Error(
+          `First-task criterion ${index + 1} verifies with tests and must cite a test file in evidence.`,
+        );
+      }
+      for (const id of criterion.verification.ids) {
+        const test = testsById.get(id);
+        if (test && !citesTestFile(test.evidence)) {
+          throw new Error(
+            `First-task test "${id}" referenced by criterion ${index + 1} must cite a test file in evidence.`,
+          );
+        }
+      }
+    }
+  }
 
   function showCriterion(criterion: NonNullable<Brief["firstTask"]>["criteria"][number], index: number): string {
     const verification = criterion.verification;
@@ -352,17 +560,25 @@ function buildReport(
       : [copy.noQuestions]),
     "",
   ].join("\n");
-  return { markdown, provenance, preparationLinks };
+  verifyFirstTaskCriteria();
+  return { markdown, provenance, startupSteps, requiredSetupSteps };
 }
 
-export function renderReport(directory: string, inventory: Evidence, brief: Brief, output: string): string {
-  return buildReport(directory, inventory, brief, output).markdown;
+export function renderReport(
+  directory: string, inventory: Evidence, brief: Brief, output: string, options?: RenderOptions,
+): string {
+  return buildReport(directory, inventory, brief, output, options).markdown;
 }
 
 export function verifyFinalReport(
-  directory: string, inventory: Evidence, brief: Brief, output: string, finalMarkdown: string,
+  directory: string,
+  inventory: Evidence,
+  brief: Brief,
+  output: string,
+  finalMarkdown: string,
+  options?: RenderOptions,
 ): void {
-  const { provenance, preparationLinks } = buildReport(directory, inventory, brief, output);
+  const { provenance, startupSteps, requiredSetupSteps } = buildReport(directory, inventory, brief, output, options);
   const lines = finalMarkdown.split(/\r?\n/);
   const headerEnd = lines.findIndex((line) => line.startsWith("## "));
   const header = headerEnd < 0 ? lines : lines.slice(0, headerEnd);
@@ -370,33 +586,56 @@ export function verifyFinalReport(
   if (!header.includes(provenance)) {
     problems.push(`Restore the generated snapshot header: ${provenance}`);
   }
-  const missingAnchors = new Set<string>();
-  for (const [reference, { anchor, count }] of preparationLinks) {
-    if (lines.filter((line) => line === anchor).length !== 1) missingAnchors.add(anchor);
-    if (lines.filter((line) => line.includes(reference)).length < count) {
-      problems.push(`Keep ${count} occurrence(s) of this file preparation link: ${reference}`);
+  if (requiredSetupSteps.size) {
+    const copy = labels[brief.locale ?? "en"];
+    const blocks = startupCommandBlocks(lines, `## ${copy.local}`, copy.commandBlocked);
+    const lastMatch = new Map<string, number>();
+    const positions = startupSteps.map(({ commandLine }) => {
+      const previous = lastMatch.get(commandLine) ?? -1;
+      const index = blocks.findIndex((block, index) => index > previous && block.commands.includes(commandLine));
+      if (index !== -1) lastMatch.set(commandLine, index);
+      return index;
+    });
+    for (const [index, { command, links }] of startupSteps.entries()) {
+      const position = positions[index];
+      const before = blocks[position]?.before ?? [];
+      const commandLabel = inlineCode(command);
+      if (requiredSetupSteps.has(index + 1)) {
+        const anchor = startupAnchor(index + 1);
+        if (!before.includes(anchor) || lines.filter((line) => line.trim() === anchor).length !== 1) {
+          problems.push(`Keep this setup anchor once, in the step before ${commandLabel}: ${anchor}`);
+        }
+      }
+      for (const [reference, { producer, count }] of links) {
+        if (before.filter((line) => line.includes(reference)).length < count) {
+          problems.push(`Keep ${count} occurrence(s) of this file preparation link with ${commandLabel}, before the command: ${reference}`);
+        } else if (positions[producer - 1] >= position) {
+          problems.push(`Place setup step ${producer} before ${commandLabel} so this file can be prepared: ${reference}`);
+        }
+      }
     }
-  }
-  for (const anchor of missingAnchors) {
-    problems.push(`Keep this setup anchor once, above the step that creates the file: ${anchor}`);
   }
   if (problems.length) throw new Error(`Final report check failed:\n${problems.join("\n")}`);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   entryPoint(() => {
-    const [directory, inventoryPath, briefPath, output, mode, ...extra] = process.argv.slice(2);
-    if (!directory || !inventoryPath || !briefPath || !output || (mode && mode !== "--check") || extra.length) {
-      throw new Error("Usage: npm run report -- <repo-directory> <evidence.json> <brief.json> <output.md> [--check]");
+    const [directory, inventoryPath, briefPath, output, ...flags] = process.argv.slice(2);
+    const validFlags = new Set(["--check", "--strict"]);
+    const flagSet = new Set(flags);
+    if (!directory || !inventoryPath || !briefPath || !output ||
+        flags.some((flag) => !validFlags.has(flag)) || flagSet.size !== flags.length) {
+      throw new Error("Usage: npm run report -- <repo-directory> <evidence.json> <brief.json> <output.md> [--check] [--strict]");
     }
     const inventory = evidenceSchema.parse(JSON.parse(readFileSync(inventoryPath, "utf8")));
     const brief = briefSchema.parse(JSON.parse(readFileSync(briefPath, "utf8")));
-    if (mode === "--check") {
-      verifyFinalReport(directory, inventory, brief, output, readFileSync(output, "utf8"));
+    const strict = flagSet.has("--strict");
+    if (flagSet.has("--check")) {
+      verifyFinalReport(directory, inventory, brief, output, readFileSync(output, "utf8"), { strict });
       console.log(`Verified snapshot header and setup links in ${output}`);
       return;
     }
-    const report = renderReport(directory, inventory, brief, output);
+    const report = renderReport(directory, inventory, brief, output, { strict });
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, report);
     console.log(`Wrote onboarding report to ${output}`);

@@ -7,21 +7,40 @@ import { evidenceSchema, type Evidence } from "./schema.js";
 
 const sourceFile = /\.(?:ts|tsx|mts|cts)$/i;
 const tsConfigFile = /^tsconfig.*\.json$/;
-const workspaceConfigFiles = new Set(["nx.json", "project.json", "proxy.conf.json"]);
+const workspaceConfigFiles = new Set([
+  "nx.json",
+  "project.json",
+  "proxy.conf.json",
+  "angular.json",
+  "nest-cli.json",
+  "pnpm-workspace.yaml",
+  "Makefile",
+  ".nvmrc",
+  ".node-version",
+  ".gitignore",
+]);
+const safeEnvTemplates = new Set([".env.example", ".env.sample", ".env.template"]);
+const runnerConfigFile = /^(?:jest\.(?:config|preset)|vitest\.config|next\.config)\.(?:js|mjs|cjs|json)$/i;
 const excluded = new Set([".git", "node_modules", "dist", "build", "coverage", "out"]);
 
 function classify(path: string): Evidence["files"][number]["kind"] | undefined {
   const segments = path.split("/");
-  if (segments.some((segment) => excluded.has(segment) || /^\.env(?:\.|$)/i.test(segment))) {
+  const directories = segments.slice(0, -1);
+  if (directories.some((segment) => excluded.has(segment) || /^\.env(?:\.|$)/i.test(segment))) {
     return undefined;
   }
   const name = basename(path);
+  const lowerName = name.toLowerCase();
+  if (excluded.has(name) || (/^\.env(?:\.|$)/i.test(name) && !safeEnvTemplates.has(lowerName))) {
+    return undefined;
+  }
   if (sourceFile.test(path)) {
-    return /\.(?:test|spec)\.[^.]+$/i.test(name) || segments.includes("__tests__")
+    return /\.(?:test|spec|e2e-spec)\.[^.]+$/i.test(name) || segments.includes("__tests__")
       ? "test" : "source";
   }
-  if (name === "package.json") return "manifest";
-  if (workspaceConfigFiles.has(name) || name === ".gitignore" || tsConfigFile.test(name) ||
+  if (name === "package.json" || name === "package-lock.json") return "manifest";
+  if (workspaceConfigFiles.has(name) || safeEnvTemplates.has(lowerName) ||
+      tsConfigFile.test(name) || runnerConfigFile.test(name) ||
       /^(?:(?:docker-)?compose.*\.ya?ml|Dockerfile(?:\..*)?)$/.test(name) ||
       /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)) return "config";
   if (/\.(?:md|mdx)$/i.test(name)) return "docs";

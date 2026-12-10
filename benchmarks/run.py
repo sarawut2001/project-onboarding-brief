@@ -59,7 +59,10 @@ def checkout(source, commit, destination):
     assert not run_checked(["git", "status", "--porcelain"], destination)
 
 
-def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeout):
+def run_arm(
+    case, arm, target, skill, skill_commit, output, model, effort, timeout,
+    *, prompt=None, target_commit=None, skill_note=None, skill_artifacts=None, repeat=None,
+):
     folder = output / case / arm
     folder.mkdir(parents=True)
     instructions = (
@@ -74,10 +77,14 @@ def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeo
         "The task repository is supplied at a fixed revision."
     )
     if skill:
+        if skill_note is None:
+            skill_note = (
+                "Its npm dependencies and build are already prepared. "
+                "Do not reinstall or rebuild it. Put brief.json and evidence.json in the assigned output directory."
+            )
         instructions += (
             f"\nApply the pinned skill below. Its directory is {skill}. "
-            "Its npm dependencies and build are already prepared. "
-            "Do not reinstall or rebuild it. Put brief.json and evidence.json in the assigned output directory.\n\n"
+            + skill_note + "\n\n"
             + (skill / "SKILL.md").read_text()
         )
     else:
@@ -101,7 +108,8 @@ def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeo
         "-m", model, "-s", "workspace-write", "--add-dir", str(folder),
         "--json", "--color", "never", "-o", str(folder / "final.md"), "-",
     ]
-    prompt = PROMPT.format(workflow=CASES[case][1])
+    if prompt is None:
+        prompt = PROMPT.format(workflow=CASES[case][1])
     (folder / "prompt.txt").write_text(prompt)
     start = time.monotonic()
     with (folder / "events.jsonl").open("w") as stdout, (folder / "stderr.log").open("w") as stderr:
@@ -129,7 +137,8 @@ def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeo
         and INSTALLED_SKILL_PATH.search(event["item"].get("command", ""))
     ]
     report = folder / "ONBOARDING.md"
-    skill_artifacts = ("brief.json", "evidence.json") if skill else ()
+    if skill_artifacts is None:
+        skill_artifacts = ("brief.json", "evidence.json") if skill else ()
     missing_artifacts = [
         name for name in ("ONBOARDING.md", *skill_artifacts)
         if not (folder / name).is_file() or not (folder / name).stat().st_size
@@ -137,7 +146,7 @@ def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeo
     record = {
         "case": case,
         "arm": arm,
-        "target_commit": CASES[case][0],
+        "target_commit": target_commit or CASES[case][0],
         "skill_commit": skill_commit,
         "model": model,
         "effort": effort,
@@ -151,6 +160,8 @@ def run_arm(case, arm, target, skill, skill_commit, output, model, effort, timeo
         "installed_skill_accesses": len(installed_skill_accesses),
         "target_status": status,
     }
+    if repeat is not None:
+        record["repeat"] = repeat
     (folder / "run.json").write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps(record), flush=True)
     return code == 0 and bool(turns) and not missing_artifacts and not status and not installed_skill_accesses

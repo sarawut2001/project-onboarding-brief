@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -273,13 +273,22 @@ import "package-without-local-source";`);
     const anchor = '<a id="startup-step-1"></a>';
     const reference = "`.env` · [Complete setup step 1 first](#startup-step-1)";
     const polished = planned.replace(/^# .+/m, "# Local onboarding guide")
-      .replace(`- **File · prepare first** ${reference}`, `| Compose | ${reference} |`);
+      .replace("### Setup step 1", "### Create the environment file")
+      .replace(/^\- \*\*File · prepare first\*\* (.+)$/m, "| Prerequisite |\n| --- |\n| $1 |")
+      .replace("~~~sh\ncp .env.example .env\n~~~", "```bash\ncp .env.example .env\n```");
     const check = (markdown: string) => verifyFinalReport(scope, inventory, briefSchema.parse(brief), output, markdown);
     expect(() => check(polished)).not.toThrow();
     expect(() => check(polished.replace(inventory.snapshot.commit!, inventory.snapshot.commit!.slice(0, 7))))
       .toThrow("Restore the generated snapshot header");
     expect(() => check(polished.replace(anchor, ""))).toThrow("Keep this setup anchor once");
-    expect(() => check(polished.replace(reference, "`.env`"))).toThrow("Keep 2 occurrence(s)");
+    expect(() => check(polished.replace(reference, "`.env`"))).toThrow("with `docker compose up -d`");
+
+    const wrongAnchor = polished.replace(`${anchor}\n\n`, "")
+      .replace("### Check that it is running", `${anchor}\n\n### Check that it is running`);
+    expect(() => check(wrongAnchor)).toThrow("in the step before `cp .env.example .env`");
+    const wrongLink = polished.replace(reference, "`.env`")
+      .replace("~~~sh\ndocker compose ps", `- ${reference}\n\n~~~sh\ndocker compose ps`);
+    expect(() => check(wrongLink)).toThrow("with `docker compose up -d`");
 
     brief.localSetup!.steps = [compose, prepare];
     expect(render()).toContain("**Command blocked by a required file** `docker compose up -d`");
@@ -335,13 +344,18 @@ import "package-without-local-source";`);
     expect(() => render()).toThrow('npm script "test:api" is not declared in examples/sample/package.json');
   });
 
-  it.skipIf(process.platform === "win32")("runs the declared npm script with the Jest check and rejects an all-skipped result", () => {
+  it.skipIf(process.platform === "win32")("checks the expected Jest file and case as well as the passing count", () => {
     const { root, scope } = sampleRepo();
     const brief = structuredClone(exampleBrief);
     const task = brief.firstTask!;
     task.tests[0].cwd = ".";
     task.tests[0].command = { kind: "npm-script", name: "test:api", args: ["--testNamePattern", "team's retry"] };
-    task.tests[0].resultCheck = { kind: "jest-json", minimumPassed: 2 };
+    const expectedPath = "src/checkout.test.ts";
+    const expectedName = "checkout team's retry";
+    task.tests[0].resultCheck = {
+      kind: "jest-json", minimumPassed: 2,
+      expectedTests: [{ path: expectedPath, fullName: expectedName }],
+    };
     task.criteria.push({
       ...task.criteria[0],
       text: "A second pending attempt also leaves the queue empty.",
@@ -371,9 +385,27 @@ import "package-without-local-source";`);
       cwd: scope, encoding: "utf8", env: { ...process.env, POB_JEST_RESULT: result },
     });
 
-    const passed = run('{"success":true,"numPassedTests":2}');
-    expect(passed.status).toBe(0);
+    const result = (name: string, fullName: string) => JSON.stringify({
+      success: true,
+      numPassedTests: 2,
+      testResults: [{ name, assertionResults: [
+        { fullName, status: "passed" },
+        { fullName: "shipping paid order", status: "passed" },
+      ] }],
+    });
+    const absolutePath = join(realpathSync(scope), expectedPath);
+    const passed = run(result(absolutePath, expectedName));
+    expect(passed.status, passed.stderr).toBe(0);
     expect(passed.stdout).toContain("Verified 2 passing tests.");
+    expect(run(result(expectedPath, expectedName)).status).toBe(0);
+    for (const incorrect of [
+      result(join(realpathSync(scope), "other", expectedPath), expectedName),
+      result(absolutePath, "checkout team's initial attempt"),
+    ]) {
+      const wrong = run(incorrect);
+      expect(wrong.status).toBe(1);
+      expect(wrong.stderr).toContain(`Expected test did not pass in ${expectedPath}: ${expectedName}`);
+    }
     const skipped = run('{"success":true,"numPassedTests":0,"numPendingTests":2}');
     expect(skipped.status).toBe(1);
     expect(skipped.stderr).toContain("Jest reported 0 passing tests. Expected at least 2");
@@ -450,6 +482,131 @@ import "package-without-local-source";`);
     writeFileSync(join(scope, proxy), configs[proxy].replace("3333", "4444"));
     expect(() => renderReport(scope, inventory, brief, output))
       .toThrow("Evidence changed: apps/client/proxy.conf.json");
+  });
+
+  it("collects safe workspace, runtime, env-template, and runner configs while keeping secret dotenv files excluded", () => {
+    const { scope } = sampleRepo();
+    const safeFiles = {
+      ".env.example": "PORT=3000\n",
+      ".env.sample": "API_KEY=changeme\n",
+      ".env.template": "DB_URL=postgres://localhost/app\n",
+      ".nvmrc": "22.12.0\n",
+      ".node-version": "22.12.0\n",
+      "angular.json": '{"version":1}\n',
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "Makefile": "test:\n\tnpm test\n",
+      "jest.preset.js": "module.exports = {};\n",
+      "vitest.config.mjs": "export default {};\n",
+      "next.config.cjs": "module.exports = {};\n",
+    };
+    for (const [path, contents] of Object.entries(safeFiles)) writeFileSync(join(scope, path), contents);
+    writeFileSync(join(scope, "next.config.ts"), "export default {};\n");
+    writeFileSync(join(scope, ".env"), "SECRET=1\n");
+    writeFileSync(join(scope, ".env.dev"), "SECRET=2\n");
+    writeFileSync(join(scope, ".env.example.local"), "SECRET=3\n");
+
+    const inventory = collectEvidence(scope);
+    for (const path of Object.keys(safeFiles)) {
+      expect(inventory.files).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path, kind: "config" }),
+      ]));
+    }
+    expect(inventory.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "next.config.ts", kind: "source" }),
+    ]));
+    for (const secretPath of [".env", ".env.dev", ".env.example.local"]) {
+      expect(inventory.files.some(({ path }) => path === secretPath)).toBe(false);
+    }
+  });
+
+  it("renders a strict brief citing an npm lockfile, Nest CLI config, and e2e spec", () => {
+    const { root, scope } = sampleRepo();
+    const lockfile = "package-lock.json";
+    const config = "nest-cli.json";
+    const e2e = "src/app.e2e-spec.ts";
+    writeFileSync(join(scope, lockfile), '{\n  "lockfileVersion": 3\n}\n');
+    writeFileSync(join(scope, config), '{\n  "sourceRoot": "src"\n}\n');
+    cpSync(join(scope, "src/checkout.test.ts"), join(scope, e2e));
+
+    const inventory = collectEvidence(scope);
+    expect(inventory.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: lockfile, kind: "manifest", lineCount: 3 }),
+      expect.objectContaining({ path: config, kind: "config", lineCount: 3 }),
+      expect.objectContaining({ path: e2e, kind: "test" }),
+    ]));
+
+    const brief = structuredClone(exampleBrief);
+    brief.localSetup!.steps[0].evidence = [
+      { path: lockfile, startLine: 2, endLine: 2 },
+      { path: config, startLine: 2, endLine: 2 },
+    ];
+    const assertion = { path: e2e, startLine: 16, endLine: 23 };
+    brief.firstTask!.criteria[0].evidence = [assertion];
+    brief.firstTask!.tests[0].evidence = [assertion];
+
+    const report = renderReport(scope, inventory, brief, join(root, "guide.md"), { strict: true });
+    expect(report).toContain(`${lockfile}#L2`);
+    expect(report).toContain(`${config}#L2`);
+    expect(report).toContain(`${e2e}#L16-L23`);
+  });
+
+  it("rejects test-verified criteria without test file citations on criterion or referenced test", () => {
+    const { root, scope } = sampleRepo();
+    const inventory = collectEvidence(scope);
+    const output = join(root, "guide.md");
+
+    const missingCriterionTest = structuredClone(exampleBrief);
+    missingCriterionTest.firstTask!.criteria[0].evidence = [{ path: "README.md", startLine: 1, endLine: 3 }];
+    expect(() => renderReport(scope, inventory, missingCriterionTest, output))
+      .toThrow("First-task criterion 1 verifies with tests and must cite a test file in evidence.");
+
+    const missingLinkedTestCitation = structuredClone(exampleBrief);
+    missingLinkedTestCitation.firstTask!.tests[0].evidence = [{ path: "README.md", startLine: 1, endLine: 3 }];
+    expect(() => renderReport(scope, inventory, missingLinkedTestCitation, output))
+      .toThrow('First-task test "checkout" referenced by criterion 1 must cite a test file in evidence.');
+  });
+
+  it("enforces formatVersion 3 in strict mode while preserving legacy compatibility", () => {
+    const { root, scope } = sampleRepo();
+    const inventory = collectEvidence(scope);
+    const output = join(root, "out", "guide.md");
+    const legacy = { ...structuredClone(exampleBrief), formatVersion: 2 as const };
+    const v1 = { ...structuredClone(exampleBrief), formatVersion: undefined, localSetup: undefined, firstTask: undefined };
+
+    expect(() => renderReport(scope, inventory, legacy, output)).not.toThrow();
+    expect(() => renderReport(scope, inventory, v1, output)).not.toThrow();
+    expect(() => renderReport(scope, inventory, legacy, output, { strict: true }))
+      .toThrow("Strict mode requires formatVersion 3.");
+    expect(() => renderReport(scope, inventory, v1, output, { strict: true }))
+      .toThrow("Strict mode requires formatVersion 3.");
+
+    const report = renderReport(scope, inventory, exampleBrief, output, { strict: true });
+    expect(() => verifyFinalReport(scope, inventory, exampleBrief, output, report, { strict: true })).not.toThrow();
+    expect(() => verifyFinalReport(scope, inventory, legacy, output, report, { strict: true }))
+      .toThrow("Strict mode requires formatVersion 3.");
+  });
+
+  it("validates package script names in string startup and test commands under strict mode", () => {
+    const { root, scope } = sampleRepo();
+    writeFileSync(join(root, "package.json"), JSON.stringify({
+      scripts: { build: "tsc", "check:runtime": "node check.js" },
+    }));
+    const inventory = collectEvidence(scope);
+    const output = join(root, "out", "guide.md");
+
+    const validBrief = structuredClone(exampleBrief);
+    validBrief.localSetup!.steps[0].command = 'echo "npm run fake" && NODE_ENV=local bun run check:runtime';
+    expect(() => renderReport(scope, inventory, validBrief, output, { strict: true })).not.toThrow();
+
+    const missingStartup = structuredClone(exampleBrief);
+    missingStartup.localSetup!.steps[0].command = "npm run missing-script";
+    expect(() => renderReport(scope, inventory, missingStartup, output, { strict: true }))
+      .toThrow('npm script "missing-script" is not declared in package.json');
+
+    const missingTestScript = structuredClone(exampleBrief);
+    missingTestScript.firstTask!.tests[0].command = "NODE_ENV=local bun run missing-check";
+    expect(() => renderReport(scope, inventory, missingTestScript, output, { strict: true }))
+      .toThrow('bun script "missing-check" is not declared in package.json');
   });
 
   it("rejects stale source lines even if both snapshots are already dirty", () => {
