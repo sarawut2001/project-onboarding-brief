@@ -2,13 +2,13 @@
 
 An Agent Skill that helps a new developer understand an unfamiliar project, run it locally, and get started on a first task.
 
-## What v0.2.4 gives you
+## What v0.2.5 gives you
 
 - **A short project overview** that explains what the system does and who uses it.
 - **Local setup steps** with working directories, required files, services, settings, and a readiness check. When an earlier step creates a required file such as `.env`, the guide links back to that step. When an input needs to come from the team, the guide flags the blocked command and says what to ask for.
-- **A first task** with files in reading order and acceptance criteria. The guide lists existing tests separately from tests to add and prefers test scripts declared by the project. Generated Jest and Vitest commands can verify that the expected cases passed in the specified files. They also fail when too few tests pass, including when every test is skipped.
+- **A first task** with files in reading order and acceptance criteria. The guide lists existing tests separately from tests to add and prefers test scripts declared by the project. In `--strict` mode, Jest and Vitest JSON checks require named `expectedTests` entries, and linked acceptance criteria must cite test files verified by their linked tests. Generated guards fail when wrong cases run or when too few tests pass, including when every test is skipped.
 - **A cited workflow walkthrough** with source links, architecture, and a sequence diagram. The collector can cite npm lockfiles, Nest CLI configs and e2e specs, Nx configs, and Angular proxy configs with line counts and SHA-256 hashes.
-- **A final report check** that verifies the full Git commit SHA and checks that file preparation links and anchors stay with the right commands after Markdown edits.
+- **A final report check** (`--check`) that verifies the full Git commit SHA, checks that file preparation links and anchors stay with the right commands, and ensures each generated shell test guard remains intact under its test anchor after Markdown edits.
 
 The renderer supports English and Thai headings. New briefs use report format 3 and older briefs still render. The report lists services and settings for the developer to confirm locally and displays the source-backed commands to run.
 
@@ -62,7 +62,7 @@ The demo analyzes [the sample order project](examples/order-platform/README.md) 
 - Open `out/ONBOARDING.md` to see the Git commit SHA, local commands, and a first task about an unpaid order. Its acceptance criterion links to the Vitest command that checks the file and the two expected case names.
 - Open `out/evidence.json` to see the files and source references collected for the guide.
 
-To verify the focused test, copy the whole shell block under **Existing tests you can run now** and run it from the skill directory. It returns exit code `0` when both expected cases pass and `1` when a different suite passes or a name filter skips both. To exercise all three outcomes locally, run `node tests/check-demo-test-command.mjs` after the demo. To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.
+To verify the focused test, copy the whole shell block under **Existing tests you can run now** and run it from the skill directory. It returns exit code `0` when both expected cases pass and `1` when a different suite passes or a name filter skips both. To exercise all three outcomes and report integrity checks locally, run `node tests/check-demo-test-command.mjs` and `node tests/check-demo-report-integrity.mjs` after the demo. To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.
 
 ## Run the scripts directly
 
@@ -75,7 +75,7 @@ npm run report -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOAR
 
 Run these commands from the skill directory. Use [SKILL.md](SKILL.md) with an agent to inspect the inventory, verify claims against source, and author `brief.json` using [the report format](references/report-format.md).
 
-Pass `--strict` to require `formatVersion: 3`. Run `--check` after the last Markdown edit. It reads the final file without rewriting it and exits with `1` if the snapshot header is missing or a required setup anchor or preparation link is missing or in the wrong step.
+Pass `--strict` to require `formatVersion: 3`, named cases for Jest and Vitest JSON checks, and matching test-file evidence for linked acceptance criteria. Run `--check` after the last Markdown edit. It checks the snapshot header, setup preparation links and anchors, and the generated shell guard at its test anchor. It exits with `1` when a required part is missing or a guard has changed.
 
 The collector indexes Git-tracked files and unignored additions in the requested scope. It records the local snapshot, TypeScript declarations and static imports, and metadata for selected docs, npm manifests (`package.json`, `package-lock.json`), workspace/runtime/runner configs (such as `.nvmrc`, `nx.json`, `project.json`, `proxy.conf.json`, `angular.json`, `nest-cli.json`, `pnpm-workspace.yaml`, `Makefile`, `jest.config.*`, `jest.preset.*`, `vitest.config.*`, `next.config.*`), safe environment templates (`.env.example`, `.env.sample`, `.env.template`), and SQL/Prisma files while keeping real `.env*` secret files excluded. TypeScript test files include names such as `app.e2e-spec.ts`. It also records line counts and hashes for HTML templates, CSV fixtures, and shell scripts ending in `.sh`, `.bash`, `.zsh`, or `.ksh` so reports can cite them. Files larger than 256 KiB and symlinks are omitted. The collector reads source without running project code.
 
@@ -83,9 +83,9 @@ Static import targets are resolved within the collected TypeScript files. For al
 
 ## Benchmark report quality
 
-[GitHub Actions CI](.github/workflows/ci.yml) builds the skill, runs the tests, checks the demo report in strict mode, and exercises all three test outcomes on pushes and pull requests.
+[GitHub Actions CI](.github/workflows/ci.yml) builds the skill, runs the tests, checks the demo report in strict mode, exercises all three test outcomes, and runs the report integrity checks on pushes and pull requests.
 
-On Ghostfolio and Nest TypeScript Starter, v0.2.4 rendered **5/6** reports on the first attempt with the original collector output, up from **0/6** for v0.2.3. All six v0.2.4 guides ran their intended tests and returned exit `1` when other cases passed in their place or all cases were skipped. See the [benchmark results](benchmarks/market-v024-results.md) and [reproduction commands](benchmarks/README.md#v024-public-comparison).
+On Nest TypeScript Starter (Codex CLI) and Ghostfolio (separate Gemini verification), v0.2.5 rejected all four adversarial integrity mutations (`missing_expected_tests`, wrong criterion test citation, removed shell guard, and weakened `process.exit` guard) that v0.2.4 accepted, while rejecting wrong-suite execution (`exit 1`) and preserving first-attempt strict renders. See the [v0.2.5 integrity verification results](benchmarks/integrity-v025-results.md), [v0.2.4 benchmark results](benchmarks/market-v024-results.md) (where v0.2.4 improved first-attempt strict renders from **0/6** to **5/6**), and [reproduction commands](benchmarks/README.md#v024-public-comparison).
 
 The benchmark also covers Helpdesk and Ghostfolio with earlier pinned skill versions. See the [full benchmark guide](benchmarks/README.md).
 

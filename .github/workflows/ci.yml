@@ -27,3 +27,5 @@ jobs:
           npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --check --strict
       - name: Verify generated test outcomes
         run: node tests/check-demo-test-command.mjs
+      - name: Verify demo report integrity
+        run: node tests/check-demo-report-integrity.mjs

@@ -18,24 +18,46 @@ function startupAnchor(step: number): string {
   return `<a id="startup-step-${step}"></a>`;
 }
 
+function* markdownBlocks(lines: string[]): Generator<
+  { kind: "line"; text: string } | { kind: "fence"; info: string; content: string[] }
+> {
+  for (let index = 0; index < lines.length; index++) {
+    if (/^ {0,3}<!--/.test(lines[index])) {
+      while (index < lines.length && !lines[index].includes("-->")) index++;
+      continue;
+    }
+    const fence = lines[index].match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+    if (!fence) {
+      yield { kind: "line", text: lines[index] };
+      continue;
+    }
+    const [, indent, marker, info] = fence;
+    const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+    const start = index + 1;
+    while (++index < lines.length && !closing.test(lines[index])) { /* Skip fenced content. */ }
+    if (index < lines.length) {
+      const unindent = new RegExp(`^ {0,${indent.length}}`);
+      const content = lines.slice(start, index).map((line) => line.replace(unindent, ""));
+      yield { kind: "fence", info: info.trim(), content };
+    }
+  }
+}
+
+const shellFence = /^(?:sh|bash|shell|zsh)?$/;
+
 function startupCommandBlocks(lines: string[], heading: string, blockedLabel: string) {
   const blocks: Array<{ commands: string[]; before: string[] }> = [];
   let inSetup = false;
   let before: string[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index].trim();
-    const fence = lines[index].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      const [, marker, info] = fence;
-      const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
-      const start = index + 1;
-      while (++index < lines.length && !closing.test(lines[index])) { /* Skip fenced content. */ }
-      if (inSetup && index < lines.length && /^(?:sh|bash|shell|zsh)?$/.test(info.trim())) {
-        blocks.push({ commands: lines.slice(start, index).map((command) => command.trim()), before });
+  for (const block of markdownBlocks(lines)) {
+    if (block.kind === "fence") {
+      if (inSetup && shellFence.test(block.info)) {
+        blocks.push({ commands: block.content.map((command) => command.trim()), before });
         before = [];
       }
       continue;
     }
+    const line = block.text.trim();
     if (/^#{1,2}\s/.test(line)) {
       if (inSetup) break;
       inSetup = line === heading;
@@ -51,6 +73,28 @@ function startupCommandBlocks(lines: string[], heading: string, blockedLabel: st
     }
   }
   return blocks;
+}
+
+function testCommandBlocks(lines: string[]) {
+  type TestEntry = { anchors: number; scripts: string[] };
+  const tests = new Map<string, TestEntry>();
+  let entry: TestEntry | undefined;
+  for (const block of markdownBlocks(lines)) {
+    if (block.kind === "fence") {
+      if (entry && shellFence.test(block.info)) entry.scripts.push(block.content.join("\n"));
+      continue;
+    }
+    const marker = block.text.match(/^ {0,3}<a id="first-task-test-([a-z][\da-z_]*)"><\/a>[ \t]*$/);
+    if (marker) {
+      const [, id] = marker;
+      entry = tests.get(id) ?? { anchors: 0, scripts: [] };
+      entry.anchors++;
+      tests.set(id, entry);
+    } else if (/^ {0,3}(?:#{1,3}\s|<a id="first-task-gap-)/.test(block.text)) {
+      entry = undefined;
+    }
+  }
+  return tests;
 }
 
 function diagramLabel(text: string): string {
@@ -333,6 +377,7 @@ function buildReport(
   }
 
   type StartupCommand = NonNullable<Brief["localSetup"]>["steps"][number];
+  const guardedTests = new Map<string, string>();
 
   function showCommand(item: StartupCommand | FirstTaskTest,
     options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: JsonResultCheck }): string[] {
@@ -366,6 +411,7 @@ function buildReport(
     if (startup?.blocked) return [...details, blockedCommand(command), ""];
 
     const script = resultCheck ? checkJsonTestResults(command, resultCheck, root, cwd) : command;
+    if (resultCheck && "id" in item && item.id) guardedTests.set(item.id, script);
     const fence = "~".repeat(Math.max(3, ...Array.from(script.matchAll(/~+/g), ([run]) => run.length + 1)));
     return [...details, `${fence}sh`, script, fence, ""];
   }
@@ -438,21 +484,48 @@ function buildReport(
 
   function verifyFirstTaskCriteria() {
     if (!firstTask) return;
-    const citesTestFile = (refs: Citation[]) =>
-      refs.some((ref) => files.get(ref.path)?.kind === "test");
+    const testFiles = (refs: Citation[]) => refs.flatMap(({ path }) => files.get(path)?.kind === "test" ? [path] : []);
+    if (renderOptions?.strict) {
+      for (const test of firstTask.tests) {
+        const check = test.resultCheck;
+        if (!check || check.kind === "summary") continue;
+        if (!check.expectedTests?.length) {
+          throw new Error(`Strict mode requires expectedTests for first-task test "${test.id}" (${check.kind}).`);
+        }
+        const citedFiles = testFiles(test.evidence);
+        for (const { path } of check.expectedTests) {
+          if (!citedFiles.includes(path)) {
+            throw new Error(`First-task test "${test.id}" must cite expectedTests file "${path}" in its test evidence.`);
+          }
+        }
+      }
+    }
     for (const [index, criterion] of firstTask.criteria.entries()) {
       if (criterion.verification.kind !== "tests") continue;
-      if (!citesTestFile(criterion.evidence)) {
+      const criterionFiles = testFiles(criterion.evidence);
+      if (!criterionFiles.length) {
         throw new Error(
           `First-task criterion ${index + 1} verifies with tests and must cite a test file in evidence.`,
         );
       }
       for (const id of criterion.verification.ids) {
         const test = testsById.get(id);
-        if (test && !citesTestFile(test.evidence)) {
+        if (!test) continue;
+        const citedFiles = testFiles(test.evidence);
+        if (!citedFiles.length) {
           throw new Error(
             `First-task test "${id}" referenced by criterion ${index + 1} must cite a test file in evidence.`,
           );
+        }
+        if (renderOptions?.strict) {
+          const check = test.resultCheck;
+          const expected = check?.kind === "summary" ? undefined : check?.expectedTests;
+          const verifiedFiles = expected?.map(({ path }) => path) ?? citedFiles;
+          if (!criterionFiles.some((path) => verifiedFiles.includes(path))) {
+            throw new Error(
+              `First-task criterion ${index + 1} must cite a test file verified by its linked test "${id}".`,
+            );
+          }
         }
       }
     }
@@ -479,6 +552,7 @@ function buildReport(
     ];
   }
 
+  verifyFirstTaskCriteria();
   const provenance = `${copy.scope} **${escapeMarkdown(snapshot.scope)}** · ${copy.branch} **${escapeMarkdown(snapshot.branch ?? copy.detached)}** · HEAD \`${snapshot.commit ?? copy.unborn}\``;
   const markdown = [
     `# ${escapeMarkdown(brief.title)}`,
@@ -560,8 +634,7 @@ function buildReport(
       : [copy.noQuestions]),
     "",
   ].join("\n");
-  verifyFirstTaskCriteria();
-  return { markdown, provenance, startupSteps, requiredSetupSteps };
+  return { markdown, provenance, startupSteps, requiredSetupSteps, guardedTests };
 }
 
 export function renderReport(
@@ -578,13 +651,22 @@ export function verifyFinalReport(
   finalMarkdown: string,
   options?: RenderOptions,
 ): void {
-  const { provenance, startupSteps, requiredSetupSteps } = buildReport(directory, inventory, brief, output, options);
+  const { provenance, startupSteps, requiredSetupSteps, guardedTests } = buildReport(directory, inventory, brief, output, options);
   const lines = finalMarkdown.split(/\r?\n/);
   const headerEnd = lines.findIndex((line) => line.startsWith("## "));
   const header = headerEnd < 0 ? lines : lines.slice(0, headerEnd);
   const problems: string[] = [];
   if (!header.includes(provenance)) {
     problems.push(`Restore the generated snapshot header: ${provenance}`);
+  }
+  if (guardedTests.size) {
+    const entries = testCommandBlocks(lines);
+    for (const [id, script] of guardedTests) {
+      const entry = entries.get(id);
+      if (entry?.anchors !== 1 || entry.scripts.length !== 1 || entry.scripts[0] !== script) {
+        problems.push(`Restore the generated test guard and its anchor for first-task test "${id}".`);
+      }
+    }
   }
   if (requiredSetupSteps.size) {
     const copy = labels[brief.locale ?? "en"];
@@ -632,7 +714,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const strict = flagSet.has("--strict");
     if (flagSet.has("--check")) {
       verifyFinalReport(directory, inventory, brief, output, readFileSync(output, "utf8"), { strict });
-      console.log(`Verified snapshot header and setup links in ${output}`);
+      console.log(`Verified snapshot header, setup links, and test guards in ${output}`);
       return;
     }
     const report = renderReport(directory, inventory, brief, output, { strict });

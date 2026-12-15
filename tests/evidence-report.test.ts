@@ -542,12 +542,26 @@ import "package-without-local-source";`);
     ];
     const assertion = { path: e2e, startLine: 16, endLine: 23 };
     brief.firstTask!.criteria[0].evidence = [assertion];
-    brief.firstTask!.tests[0].evidence = [assertion];
+    const test = brief.firstTask!.tests[0];
+    test.evidence = [assertion];
+    test.command = `npm test -- examples/sample/${e2e}`;
+    const check = test.resultCheck;
+    if (check?.kind === "vitest-json") {
+      check.expectedTests = check.expectedTests!.map((expected) => ({ ...expected, path: e2e }));
+    }
 
     const report = renderReport(scope, inventory, brief, join(root, "guide.md"), { strict: true });
     expect(report).toContain(`${lockfile}#L2`);
     expect(report).toContain(`${config}#L2`);
     expect(report).toContain(`${e2e}#L16-L23`);
+
+    test.evidence.push({ path: "src/checkout.test.ts", startLine: 16, endLine: 23 });
+    brief.firstTask!.criteria[0].evidence = [test.evidence[1]];
+    expect(() => renderReport(scope, inventory, brief, join(root, "guide.md"), { strict: true }))
+      .toThrow('First-task criterion 1 must cite a test file verified by its linked test "checkout".');
+    test.evidence = [test.evidence[1]];
+    expect(() => renderReport(scope, inventory, brief, join(root, "guide.md"), { strict: true }))
+      .toThrow(`First-task test "checkout" must cite expectedTests file "${e2e}" in its test evidence.`);
   });
 
   it("rejects test-verified criteria without test file citations on criterion or referenced test", () => {
@@ -584,6 +598,16 @@ import "package-without-local-source";`);
     expect(() => verifyFinalReport(scope, inventory, exampleBrief, output, report, { strict: true })).not.toThrow();
     expect(() => verifyFinalReport(scope, inventory, legacy, output, report, { strict: true }))
       .toThrow("Strict mode requires formatVersion 3.");
+
+    for (const kind of ["jest-json", "vitest-json"] as const) {
+      const countOnly = structuredClone(exampleBrief);
+      countOnly.firstTask!.tests[0].resultCheck = { kind, minimumPassed: 1 };
+      const oldReport = renderReport(scope, inventory, countOnly, output);
+      expect(oldReport).toContain("const passed = result?.numPassedTests;");
+      expect(() => verifyFinalReport(scope, inventory, countOnly, output, oldReport)).not.toThrow();
+      expect(() => renderReport(scope, inventory, countOnly, output, { strict: true }))
+        .toThrow(`Strict mode requires expectedTests for first-task test "checkout" (${kind}).`);
+    }
   });
 
   it("validates package script names in string startup and test commands under strict mode", () => {
