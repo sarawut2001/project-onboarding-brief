@@ -3,9 +3,11 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectEvidence } from "../scripts/collect-repo.js";
 import { renderReport, verifyFinalReport } from "../scripts/render-report.js";
+import { isMainModule } from "../scripts/repository.js";
 import { briefSchema } from "../scripts/schema.js";
 
 const exampleBrief = briefSchema.parse(
@@ -494,13 +496,20 @@ import "package-without-local-source";`);
       ".node-version": "22.12.0\n",
       "angular.json": '{"version":1}\n',
       "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "bunfig.toml": "[install]\nexact = true\n",
       "Makefile": "test:\n\tnpm test\n",
       "jest.preset.js": "module.exports = {};\n",
+      "jest.config.cjs": "module.exports = {};\n",
       "vitest.config.mjs": "export default {};\n",
+      "vitest.config.ts": "export default {};\n",
+      "vitest.config.e2e.ts": "export default {};\n",
+      "playwright.config.ts": "export default {};\n",
+      "drizzle.config.ts": "export default {};\n",
+      "eslint.config.mjs": "export default [];\n",
       "next.config.cjs": "module.exports = {};\n",
+      "next.config.ts": "export default {};\n",
     };
     for (const [path, contents] of Object.entries(safeFiles)) writeFileSync(join(scope, path), contents);
-    writeFileSync(join(scope, "next.config.ts"), "export default {};\n");
     writeFileSync(join(scope, ".env"), "SECRET=1\n");
     writeFileSync(join(scope, ".env.dev"), "SECRET=2\n");
     writeFileSync(join(scope, ".env.example.local"), "SECRET=3\n");
@@ -511,9 +520,6 @@ import "package-without-local-source";`);
         expect.objectContaining({ path, kind: "config" }),
       ]));
     }
-    expect(inventory.files).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: "next.config.ts", kind: "source" }),
-    ]));
     for (const secretPath of [".env", ".env.dev", ".env.example.local"]) {
       expect(inventory.files.some(({ path }) => path === secretPath)).toBe(false);
     }
@@ -649,5 +655,657 @@ import "package-without-local-source";`);
     brief.overview.evidence[0].endLine = 999;
     expect(() => renderReport(scope, collectEvidence(scope), brief, join(root, "guide.md")))
       .toThrow("Citation outside the inventory: README.md:3-999");
+  });
+
+  it("discovers multi-subproject Bun packages, lockfiles, and oversized/binary lockfiles safely", () => {
+    const { root, scope } = sampleRepo();
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "portal-root",
+      private: true,
+      packageManager: "bun@1.4.2",
+    }));
+    mkdirSync(join(scope, "backend"), { recursive: true });
+    mkdirSync(join(scope, "frontend"), { recursive: true });
+    writeFileSync(join(scope, "backend/package.json"), JSON.stringify({
+      name: "portal-backend",
+      scripts: { dev: "bun --watch src/index.ts", "db:setup": "bun src/scripts/setup-db.ts" },
+      dependencies: { elysia: "1.4.30", "drizzle-orm": "0.45.3" },
+    }));
+    writeFileSync(join(scope, "backend/bun.lock"), '{\n  "lockfileVersion": 1\n}\n');
+    writeFileSync(join(scope, "frontend/package.json"), JSON.stringify({
+      name: "portal-frontend",
+      scripts: { dev: "bun --bun next dev", build: "next build" },
+      dependencies: { next: "16.4.2", react: "19.3.0" },
+    }));
+    writeFileSync(join(scope, "frontend/bun.lockb"), Buffer.from([0x00, 0x01, 0x02]));
+    mkdirSync(join(scope, "sub"), { recursive: true });
+    writeFileSync(join(scope, "sub/package.json"), JSON.stringify({ name: "symlinked-lock" }));
+    writeFileSync(join(root, "outside.lockb"), Buffer.from([0x00, 0x09]));
+    symlinkSync(join(root, "outside.lockb"), join(scope, "sub/bun.lockb"));
+
+    const inventory = collectEvidence(scope);
+    expect(inventory.packageManagers).toEqual(["bun"]);
+    expect(inventory.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "backend/bun.lock", kind: "manifest", lineCount: 3 }),
+    ]));
+    expect(inventory.skipped).toEqual(expect.arrayContaining([
+      { path: "frontend/bun.lockb", reason: "File is not plain text" },
+      { path: "sub/bun.lockb", reason: "Expected a regular file without symlinks" },
+    ]));
+    expect(inventory.packages).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        path: "sub/package.json",
+        lockfiles: [],
+        detectedManagers: [],
+        workspaceRole: "standalone-subproject",
+      }),
+    ]));
+    expect(inventory.packages).toEqual(expect.arrayContaining([
+      {
+        path: "backend/package.json",
+        directory: "backend",
+        name: "portal-backend",
+        packageManagerField: null,
+        detectedManagers: ["bun"],
+        lockfiles: ["backend/bun.lock"],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: ["dev", "db:setup"],
+        frameworks: ["drizzle", "elysia"],
+      },
+      {
+        path: "frontend/package.json",
+        directory: "frontend",
+        name: "portal-frontend",
+        packageManagerField: null,
+        detectedManagers: ["bun"],
+        lockfiles: ["frontend/bun.lockb"],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: ["dev", "build"],
+        frameworks: ["next", "react"],
+      },
+      {
+        path: "package.json",
+        directory: ".",
+        name: "portal-root",
+        packageManagerField: "bun@1.4.2",
+        detectedManagers: ["bun"],
+        lockfiles: [],
+        workspaceRole: "root",
+        hasWorkspaces: false,
+        scriptNames: [],
+        frameworks: [],
+      },
+    ]));
+
+    // Workspace glob matching + oversized (>256 KiB) lockfile preservation + pnpm/yarn lockfiles.
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "mono",
+      workspaces: ["apps/*"],
+    }));
+    writeFileSync(join(scope, "package-lock.json"), "x".repeat(260 * 1024));
+    mkdirSync(join(scope, "apps/api"), { recursive: true });
+    mkdirSync(join(scope, "tools/cli"), { recursive: true });
+    writeFileSync(join(scope, "apps/api/package.json"), JSON.stringify({
+      name: "@mono/api",
+      dependencies: { "@nestjs/core": "11.0.0" },
+      devDependencies: { vitest: "4.0.0" },
+    }));
+    writeFileSync(join(scope, "apps/api/pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(scope, "tools/cli/package.json"), JSON.stringify({ name: "standalone-cli" }));
+    writeFileSync(join(scope, "tools/cli/yarn.lock"), "# yarn lockfile v1\n");
+
+    const mono = collectEvidence(scope);
+    expect(mono.packageManagers).toEqual(["bun", "npm", "pnpm", "yarn"]);
+    expect(mono.skipped).toEqual(expect.arrayContaining([
+      { path: "package-lock.json", reason: "File exceeds 256 KiB" },
+    ]));
+    expect(mono.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "apps/api/pnpm-lock.yaml", kind: "manifest" }),
+      expect.objectContaining({ path: "tools/cli/yarn.lock", kind: "manifest" }),
+    ]));
+    expect(mono.packages).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        path: "package.json",
+        workspaceRole: "workspace-root",
+        lockfiles: ["package-lock.json"],
+        detectedManagers: ["npm"],
+      }),
+      expect.objectContaining({
+        path: "apps/api/package.json",
+        workspaceRole: "workspace-member",
+        frameworks: ["nestjs", "vitest"],
+        detectedManagers: ["pnpm"],
+      }),
+      expect.objectContaining({
+        path: "tools/cli/package.json",
+        workspaceRole: "standalone-subproject",
+        detectedManagers: ["yarn"],
+      }),
+    ]));
+  });
+
+  it("indexes JS/ESM/CJS sources, tests, declarations, and require() calls while filtering minified assets", () => {
+    const { scope } = sampleRepo();
+    mkdirSync(join(scope, "src/shared"), { recursive: true });
+    writeFileSync(join(scope, "tsconfig.json"), JSON.stringify({
+      compilerOptions: {
+        baseUrl: ".",
+        paths: { "@shared/*": ["src/shared/*"] },
+      },
+    }));
+    writeFileSync(join(scope, "vitest.config.ts"), "export default {};\n");
+    writeFileSync(join(scope, "src/bundle.min.js"), "function minified(){}\n");
+    writeFileSync(join(scope, "src/format.mjs"), "export function formatTotal(n) { return String(n); }\n");
+    writeFileSync(join(scope, "src/helper.cjs"), "function help() { return 1; }\nmodule.exports = { help };\n");
+    writeFileSync(join(scope, "src/shared/math.js"), "export function add(a, b) { return a + b; }\n");
+    writeFileSync(join(scope, "src/entry.js"), [
+      'import { formatTotal } from "./format.mjs";',
+      'const { help } = require("./helper.cjs");',
+      'const math = require("@shared/math");',
+      'const resolvedOnly = require.resolve("./helper.cjs");',
+      "export function runEntry(dynamicName) {",
+      "  const ignored = require(dynamicName);",
+      "  return formatTotal(help() + math.add(1, 2));",
+      "}",
+      "export class EntryWorker {}",
+    ].join("\n"));
+    writeFileSync(join(scope, "src/entry.test.js"), 'import { runEntry } from "./entry";\n');
+
+    const withJs = collectEvidence(scope);
+    expect(withJs.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "vitest.config.ts", kind: "config" }),
+      expect.objectContaining({ path: "src/format.mjs", kind: "source" }),
+      expect.objectContaining({ path: "src/helper.cjs", kind: "source" }),
+      expect.objectContaining({ path: "src/entry.js", kind: "source" }),
+      expect.objectContaining({ path: "src/entry.test.js", kind: "test" }),
+    ]));
+    expect(withJs.files.some(({ path }) => path === "src/bundle.min.js")).toBe(false);
+
+    const entryImports = withJs.imports.filter(({ source }) => source.path === "src/entry.js");
+    expect(entryImports).toEqual([
+      {
+        source: { path: "src/entry.js", startLine: 1, endLine: 1 },
+        specifier: "./format.mjs",
+        target: "src/format.mjs",
+        typeOnly: false,
+      },
+      {
+        source: { path: "src/entry.js", startLine: 2, endLine: 2 },
+        specifier: "./helper.cjs",
+        target: "src/helper.cjs",
+        typeOnly: false,
+      },
+      {
+        source: { path: "src/entry.js", startLine: 3, endLine: 3 },
+        specifier: "@shared/math",
+        target: "src/shared/math.js",
+        typeOnly: false,
+      },
+    ]);
+    expect(withJs.imports).toContainEqual({
+      source: { path: "src/entry.test.js", startLine: 1, endLine: 1 },
+      specifier: "./entry",
+      target: "src/entry.js",
+      typeOnly: false,
+    });
+    expect(withJs.declarations).toEqual(expect.arrayContaining([
+      { source: { path: "src/entry.js", startLine: 5, endLine: 8 }, name: "runEntry", kind: "function" },
+      { source: { path: "src/entry.js", startLine: 9, endLine: 9 }, name: "EntryWorker", kind: "class" },
+      { source: { path: "src/helper.cjs", startLine: 1, endLine: 1 }, name: "help", kind: "function" },
+    ]));
+
+    const withoutJs = collectEvidence(scope, { includeJs: false });
+    expect(withoutJs.files.some(({ path }) => path === "src/entry.js" || path === "src/entry.test.js")).toBe(false);
+    expect(withoutJs.files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "vitest.config.ts", kind: "config" }),
+    ]));
+  });
+
+  it("accepts optional command safety metadata while rejecting contradictory declarations", () => {
+    const valid = structuredClone(exampleBrief);
+    valid.localSetup!.steps[0] = {
+      ...valid.localSetup!.steps[0],
+      riskLevel: "caution",
+      sideEffects: ["db-mutation"],
+      requiresConfirmation: true,
+      safetyNote: "Applies schema changes to the local database.",
+    };
+    valid.localSetup!.verification = {
+      text: "Check schema ownership without mutating state.",
+      status: "observed",
+      evidence: valid.localSetup!.steps[0].evidence,
+      cwd: ".",
+      command: "npm test",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    };
+    valid.firstTask!.tests[0] = {
+      ...valid.firstTask!.tests[0],
+      riskLevel: "safe",
+      sideEffects: ["none"],
+      requiresConfirmation: false,
+    };
+    expect(() => briefSchema.parse(valid)).not.toThrow();
+
+    const { root, scope } = sampleRepo();
+    expect(() => renderReport(scope, collectEvidence(scope), briefSchema.parse(valid), join(root, "guide.md"), {
+      strict: true,
+    })).not.toThrow();
+
+    const safeWithDb = structuredClone(valid);
+    safeWithDb.localSetup!.steps[0].riskLevel = "safe";
+    expect(() => briefSchema.parse(safeWithDb)).toThrow("Safe commands cannot declare mutating or stateful side effects");
+
+    const destructiveNoConfirm = structuredClone(valid);
+    destructiveNoConfirm.localSetup!.steps[0].riskLevel = "destructive";
+    destructiveNoConfirm.localSetup!.steps[0].sideEffects = ["resets-data"];
+    destructiveNoConfirm.localSetup!.steps[0].requiresConfirmation = false;
+    expect(() => briefSchema.parse(destructiveNoConfirm))
+      .toThrow("Destructive commands cannot set requiresConfirmation to false");
+
+    const mixedNone = structuredClone(valid);
+    mixedNone.localSetup!.steps[0].sideEffects = ["none", "writes-files"];
+    expect(() => briefSchema.parse(mixedNone))
+      .toThrow("Command sideEffects cannot combine none with other side effects");
+
+    const duplicateEffects = structuredClone(valid);
+    duplicateEffects.localSetup!.steps[0].sideEffects = ["writes-files", "writes-files"];
+    expect(() => briefSchema.parse(duplicateEffects))
+      .toThrow("Command sideEffects must be unique");
+  });
+
+  it("extracts Next rewrites, Axios baseURL clients, Elysia/Express chains without Map/Headers false positives", () => {
+    const { scope } = sampleRepo();
+    const write = (rel: string, content: string) => {
+      const target = join(scope, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    };
+
+    write("frontend/tsconfig.json", JSON.stringify({
+      compilerOptions: { baseUrl: ".", paths: { "@/*": ["./src/*"] } },
+    }));
+    write("frontend/next.config.ts", [
+      "export default function config() {",
+      "  const apiUrl = new URL('http://127.0.0.1:4000');",
+      "  return {",
+      "    rewrites: async () => [{ source: '/api/:path*', destination: `${apiUrl.origin}/api/:path*` }],",
+      "    headers: async () => [{ source: '/app-version.json', headers: [] }],",
+      "  };",
+      "}",
+    ].join("\n"));
+    write("frontend/src/lib/api.ts", [
+      'import axios from "axios";',
+      'export const api = axios.create({ baseURL: "/api" });',
+      'export function readHeader(headers: Headers) { return headers.get("/api/fake-key"); }',
+    ].join("\n"));
+    write("frontend/src/features/tickets.ts", [
+      'import { api } from "@/lib/api";',
+      "export async function loadTickets() {",
+      '  await api.get("/helpdesk/tickets");',
+      '  await api.post("/helpdesk/tickets", { title: "bug" });',
+      '  return fetch("/api/health");',
+      "}",
+    ].join("\n"));
+    write("frontend/src/features/tickets.test.ts", [
+      'import { api } from "@/lib/api";',
+      'export async function mockCall() { return api.get("/test-only"); }',
+    ].join("\n"));
+    write("backend/src/modules/helpdesk/routes.ts", [
+      'import { Elysia } from "elysia";',
+      "export function helpdeskRoutes() {",
+      '  return new Elysia({ prefix: "/api/helpdesk" })',
+      '    .get("/tickets", () => [])',
+      '    .post("/tickets", () => ({ ok: true }));',
+      "}",
+    ].join("\n"));
+    write("backend/src/routes/orders.ts", [
+      'import { Router } from "express";',
+      "export const ordersRouter = Router();",
+      'ordersRouter.get("/:id", (_req, res) => res.json({}));',
+    ].join("\n"));
+    write("backend/src/app.ts", [
+      'import express from "express";',
+      'import { ordersRouter } from "./routes/orders.js";',
+      "export const expressApp = express();",
+      'expressApp.use("/api/orders", ordersRouter);',
+    ].join("\n"));
+
+    const inventory = collectEvidence(scope);
+    const boundaries = inventory.httpBoundaries!;
+    expect(boundaries.proxies).toEqual([
+      {
+        source: { path: "frontend/next.config.ts", startLine: 4, endLine: 4 },
+        framework: "next-rewrite",
+        sourcePath: "/api/:path*",
+        destination: "${apiUrl.origin}/api/:path*",
+      },
+    ]);
+    expect(boundaries.clientBaseUrls).toEqual([
+      {
+        source: { path: "frontend/src/lib/api.ts", startLine: 2, endLine: 2 },
+        clientName: "api",
+        baseUrl: "/api",
+      },
+    ]);
+    expect(boundaries.clientRequests).toEqual([
+      {
+        source: { path: "frontend/src/features/tickets.ts", startLine: 3, endLine: 3 },
+        client: "api",
+        method: "GET",
+        rawPath: "/helpdesk/tickets",
+        baseUrlHint: "/api",
+        resolvedPathHint: "/api/helpdesk/tickets",
+      },
+      {
+        source: { path: "frontend/src/features/tickets.ts", startLine: 4, endLine: 4 },
+        client: "api",
+        method: "POST",
+        rawPath: "/helpdesk/tickets",
+        baseUrlHint: "/api",
+        resolvedPathHint: "/api/helpdesk/tickets",
+      },
+      {
+        source: { path: "frontend/src/features/tickets.ts", startLine: 5, endLine: 5 },
+        client: "fetch",
+        method: "GET",
+        rawPath: "/api/health",
+        baseUrlHint: null,
+        resolvedPathHint: "/api/health",
+      },
+    ]);
+    expect(boundaries.routes).toEqual(expect.arrayContaining([
+      {
+        source: { path: "backend/src/modules/helpdesk/routes.ts", startLine: 4, endLine: 4 },
+        framework: "elysia",
+        method: "GET",
+        localPath: "/tickets",
+        mountPrefix: "/api/helpdesk",
+        fullPathHint: "/api/helpdesk/tickets",
+      },
+      {
+        source: { path: "backend/src/modules/helpdesk/routes.ts", startLine: 5, endLine: 5 },
+        framework: "elysia",
+        method: "POST",
+        localPath: "/tickets",
+        mountPrefix: "/api/helpdesk",
+        fullPathHint: "/api/helpdesk/tickets",
+      },
+      {
+        source: { path: "backend/src/routes/orders.ts", startLine: 3, endLine: 3 },
+        framework: "express",
+        method: "GET",
+        localPath: "/:id",
+        mountPrefix: "/api/orders",
+        fullPathHint: "/api/orders/:id",
+      },
+    ]));
+  });
+
+  it("extracts Angular proxy, NestJS global prefixes/versioning/controllers, and Next App Router API routes", () => {
+    const { scope } = sampleRepo();
+    const write = (rel: string, content: string) => {
+      const target = join(scope, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    };
+
+    write("apps/api/package.json", JSON.stringify({ name: "api", dependencies: { "@nestjs/core": "11.0.0" } }));
+    write("apps/client/proxy.conf.json", [
+      "{",
+      '  "/api": {',
+      '    "target": "http://0.0.0.0:3333",',
+      '    "secure": false',
+      "  }",
+      "}",
+    ].join("\n"));
+    write("apps/client/src/import.service.ts", [
+      'import { HttpClient } from "@angular/common/http";',
+      "export class ImportService {",
+      "  constructor(private http: HttpClient) {}",
+      "  postImport(dryRun: boolean, data: unknown) {",
+      "    return this.http.post(`/api/v1/import?dryRun=${dryRun}`, data);",
+      "  }",
+      "}",
+    ].join("\n"));
+    write("apps/api/src/main.ts", [
+      "async function bootstrap(app: any, VersioningType: any) {",
+      "  app.enableVersioning({ defaultVersion: '1', type: VersioningType.URI });",
+      "  app.setGlobalPrefix('api', { exclude: ['.well-known{/*wildcard}'] });",
+      "}",
+    ].join("\n"));
+    write("apps/api/src/import.controller.ts", [
+      "@Controller('import')",
+      "export class ImportController {",
+      "  @Post()",
+      "  public async import() { return {}; }",
+      "}",
+    ].join("\n"));
+    write("apps/api/src/well-known.controller.ts", [
+      "@Controller('.well-known')",
+      "export class WellKnownController {",
+      "  @Get('config')",
+      "  @Version(VERSION_NEUTRAL)",
+      "  public config() { return {}; }",
+      "}",
+    ].join("\n"));
+    write("apps/web/src/app/(portal)/api/status/route.ts", [
+      "export async function GET() { return new Response('ok'); }",
+      "export const POST = async () => new Response('created');",
+    ].join("\n"));
+
+    const inventory = collectEvidence(scope);
+    const boundaries = inventory.httpBoundaries!;
+    expect(boundaries.proxies).toEqual([
+      {
+        source: { path: "apps/client/proxy.conf.json", startLine: 2, endLine: 5 },
+        framework: "angular-proxy",
+        sourcePath: "/api",
+        destination: "http://0.0.0.0:3333",
+      },
+    ]);
+    expect(boundaries.appPrefixes).toEqual([
+      {
+        source: { path: "apps/api/src/main.ts", startLine: 2, endLine: 3 },
+        framework: "nestjs",
+        directory: "apps/api",
+        globalPrefix: "api",
+        versionType: "URI",
+        defaultVersion: "1",
+      },
+    ]);
+    expect(boundaries.clientRequests).toEqual([
+      {
+        source: { path: "apps/client/src/import.service.ts", startLine: 5, endLine: 5 },
+        client: "this.http",
+        method: "POST",
+        rawPath: "/api/v1/import?dryRun=${dryRun}",
+        baseUrlHint: null,
+        resolvedPathHint: "/api/v1/import?dryRun=${dryRun}",
+      },
+    ]);
+    expect(boundaries.routes).toEqual(expect.arrayContaining([
+      {
+        source: { path: "apps/api/src/import.controller.ts", startLine: 3, endLine: 4 },
+        framework: "nestjs",
+        method: "POST",
+        localPath: "/import",
+        mountPrefix: "/api/v1",
+        fullPathHint: "/api/v1/import",
+      },
+      {
+        source: { path: "apps/api/src/well-known.controller.ts", startLine: 3, endLine: 5 },
+        framework: "nestjs",
+        method: "GET",
+        localPath: "/.well-known/config",
+        mountPrefix: null,
+        fullPathHint: "/.well-known/config",
+      },
+      {
+        source: { path: "apps/web/src/app/(portal)/api/status/route.ts", startLine: 1, endLine: 1 },
+        framework: "next-app-router",
+        method: "GET",
+        localPath: "/api/status",
+        mountPrefix: null,
+        fullPathHint: "/api/status",
+      },
+      {
+        source: { path: "apps/web/src/app/(portal)/api/status/route.ts", startLine: 2, endLine: 2 },
+        framework: "next-app-router",
+        method: "POST",
+        localPath: "/api/status",
+        mountPrefix: null,
+        fullPathHint: "/api/status",
+      },
+    ]));
+  });
+
+  it("renders EN/TH command safety callouts and guards non-safe warnings in verifyFinalReport", () => {
+    const { root, scope } = sampleRepo();
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: {
+        test: "vitest run",
+        "db:setup": "bun src/setup-db.ts",
+      },
+    }, null, 2) + "\n");
+    const inventory = collectEvidence(scope);
+    const output = join(root, "out", "guide.md");
+
+    const brief = structuredClone(exampleBrief);
+    brief.localSetup!.steps = [
+      {
+        ...brief.localSetup!.steps[0],
+        cwd: ".",
+        command: "bun run db:setup",
+        riskLevel: "caution",
+        sideEffects: ["db-mutation"],
+        requiresConfirmation: true,
+        safetyNote: "Creates local tables and seed data.",
+      },
+      {
+        ...brief.localSetup!.steps[0],
+        cwd: ".",
+        command: "rm -rf .tmp-cache",
+        riskLevel: "destructive",
+        sideEffects: ["resets-data"],
+        requiresConfirmation: true,
+      },
+    ];
+    brief.localSetup!.verification = {
+      text: "Run read-only checkout verification.",
+      status: "observed",
+      evidence: brief.localSetup!.verification!.evidence,
+      cwd: ".",
+      command: "npm test",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    };
+    brief.firstTask!.tests[0] = {
+      ...brief.firstTask!.tests[0],
+      riskLevel: "caution",
+      sideEffects: ["writes-files"],
+      requiresConfirmation: true,
+    };
+
+    const enReport = renderReport(scope, inventory, briefSchema.parse(brief), output, { strict: true });
+    expect(enReport).toContain("**Command safety · Caution** · modifies database · confirm before running — Creates local tables and seed data.");
+    expect(enReport).toContain("**Command safety · Destructive** · resets or deletes data · explicit confirmation required");
+    expect(enReport).toContain("**Command safety · Safe** · read-only");
+    expect(enReport).toContain("**Command safety · Caution** · modifies workspace files · confirm before running");
+    expect(() => verifyFinalReport(scope, inventory, briefSchema.parse(brief), output, enReport, { strict: true })).not.toThrow();
+
+    const setupWarning = "**Command safety · Caution** · modifies database · confirm before running — Creates local tables and seed data.";
+    const testWarning = "**Command safety · Caution** · modifies workspace files · confirm before running";
+    const polishedBullet = enReport.replace(setupWarning, `- ${setupWarning}`);
+    expect(() => verifyFinalReport(scope, inventory, briefSchema.parse(brief), output, polishedBullet, { strict: true })).not.toThrow();
+
+    expect(() => verifyFinalReport(
+      scope, inventory, briefSchema.parse(brief), output, enReport.replace(setupWarning, `<!-- ${setupWarning} -->`), { strict: true },
+    )).toThrow("Keep the generated command safety warning before `bun run db:setup`");
+    expect(() => verifyFinalReport(
+      scope, inventory, briefSchema.parse(brief), output, enReport.replace("**Command safety · Destructive**", "**Command safety · Safe**"), { strict: true },
+    )).toThrow("Keep the generated command safety warning before `rm -rf .tmp-cache`");
+    expect(() => verifyFinalReport(
+      scope, inventory, briefSchema.parse(brief), output, enReport.replace(testWarning, ""), { strict: true },
+    )).toThrow('Keep the generated command safety warning before first-task test "checkout"');
+
+    const thBrief = { ...structuredClone(brief), locale: "th" as const };
+    const thReport = renderReport(scope, inventory, briefSchema.parse(thBrief), output, { strict: true });
+    expect(thReport).toContain("**ความปลอดภัยคำสั่ง · ระวัง** · แก้ไขโครงสร้างหรือข้อมูลฐานข้อมูล · ควรยืนยันก่อนรัน — Creates local tables and seed data.");
+    expect(thReport).toContain("**ความปลอดภัยคำสั่ง · อันตราย** · ลบหรือรีเซ็ตข้อมูล · ต้องยืนยันก่อนรันทุกครั้ง");
+    expect(thReport).toContain("**ความปลอดภัยคำสั่ง · ปลอดภัย** · อ่านอย่างเดียว");
+    expect(() => verifyFinalReport(scope, inventory, briefSchema.parse(thBrief), output, thReport, { strict: true })).not.toThrow();
+  });
+
+  it("enforces strict safety metadata on high-risk commands and package scripts without false positives on read-only checks", () => {
+    const { root, scope } = sampleRepo();
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: {
+        test: "vitest run",
+        "custom-init": "drizzle-kit push",
+        "db:check-ownership": "node check.js",
+        "format:check": "prettier --check .",
+      },
+    }, null, 2) + "\n");
+    const inventory = collectEvidence(scope);
+    const output = join(root, "guide.md");
+
+    for (const highRisk of ["bun run custom-init", "nest deploy", "prettier --write .", "prisma migrate reset"]) {
+      const unlabeled = structuredClone(exampleBrief);
+      unlabeled.localSetup!.steps[0] = {
+        ...unlabeled.localSetup!.steps[0],
+        cwd: ".",
+        command: highRisk,
+      };
+      expect(() => renderReport(scope, inventory, briefSchema.parse(unlabeled), output)).not.toThrow();
+      expect(() => renderReport(scope, inventory, briefSchema.parse(unlabeled), output, { strict: true }))
+        .toThrow("Strict mode requires safety metadata");
+
+      const mislabeledSafe = structuredClone(unlabeled);
+      mislabeledSafe.localSetup!.steps[0].riskLevel = "safe";
+      expect(() => renderReport(scope, inventory, briefSchema.parse(mislabeledSafe), output))
+        .toThrow('cannot be labeled riskLevel "safe"');
+    }
+
+    const properlyLabeled = structuredClone(exampleBrief);
+    properlyLabeled.localSetup!.steps[0] = {
+      ...properlyLabeled.localSetup!.steps[0],
+      cwd: ".",
+      command: "bun run custom-init",
+      riskLevel: "caution",
+      sideEffects: ["db-mutation"],
+    };
+    expect(() => renderReport(scope, inventory, briefSchema.parse(properlyLabeled), output, { strict: true })).not.toThrow();
+
+    for (const benign of ['echo "rm -rf /tmp" && npm run format:check', "bun run db:check-ownership"]) {
+      const ok = structuredClone(exampleBrief);
+      ok.localSetup!.steps[0] = {
+        ...ok.localSetup!.steps[0],
+        cwd: ".",
+        command: benign,
+      };
+      expect(() => renderReport(scope, inventory, briefSchema.parse(ok), output, { strict: true })).not.toThrow();
+    }
+  });
+
+  it("canonicalizes symlinked CLI entrypoints in isMainModule", () => {
+    const dir = mkdtempSync(join(tmpdir(), "onboarding-cli-"));
+    tempPaths.push(dir);
+    const targetFile = fileURLToPath(new URL("../scripts/collect-repo.ts", import.meta.url));
+    const linkFile = join(dir, "collect-repo-link.ts");
+    symlinkSync(targetFile, linkFile);
+
+    const previous = process.argv[1];
+    try {
+      process.argv[1] = linkFile;
+      expect(isMainModule(pathToFileURL(realpathSync(targetFile)).href)).toBe(true);
+      expect(isMainModule(pathToFileURL(join(dir, "other.ts")).href)).toBe(false);
+    } finally {
+      process.argv[1] = previous;
+    }
   });
 });

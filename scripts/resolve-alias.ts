@@ -10,16 +10,21 @@ type ModuleConfig = {
   cache: ts.ModuleResolutionCache;
 };
 
-/** Use TypeScript's config parser and resolver against the collected files. */
-export function createAliasResolver(fileSystem: FileSystemHost, configs: Map<string, string>) {
-  for (const [path, contents] of configs) fileSystem.writeFileSync(`/${path}`, contents);
-
-  const host: ts.ModuleResolutionHost = {
+/** Build a virtual TypeScript module-resolution host over an in-memory file system. */
+export function createVirtualModuleHost(fileSystem: FileSystemHost): ts.ModuleResolutionHost {
+  return {
     fileExists: (path) => fileSystem.fileExistsSync(path),
     readFile: (path) => fileSystem.fileExistsSync(path) ? fileSystem.readFileSync(path) : undefined,
     directoryExists: (path) => fileSystem.directoryExistsSync(path),
     getCurrentDirectory: () => "/",
   };
+}
+
+/** Use TypeScript's config parser and resolver against the collected files. */
+export function createAliasResolver(fileSystem: FileSystemHost, configs: Map<string, string>) {
+  for (const [path, contents] of configs) fileSystem.writeFileSync(`/${path}`, contents);
+
+  const host = createVirtualModuleHost(fileSystem);
   const parsed = new Map<string, ModuleConfig | undefined>();
 
   function loadConfig(path: string): ModuleConfig | undefined {
@@ -32,6 +37,7 @@ export function createAliasResolver(fileSystem: FileSystemHost, configs: Map<str
           skipFileDependencyResolution: true,
         });
         const options = {
+          allowJs: true,
           moduleResolution: ts.ModuleResolutionKind.Bundler,
           ...project.getCompilerOptions(),
         };

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Evidence } from "./schema.js";
 
 const maxFileBytes = 256 * 1024;
@@ -97,6 +98,15 @@ export function readEvidenceFile(root: string, path: string) {
     lineCount: lines.length,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   };
+}
+
+export function isMainModule(metaUrl: string): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === metaUrl;
+  } catch {
+    return false;
+  }
 }
 
 export function entryPoint(main: () => void) {

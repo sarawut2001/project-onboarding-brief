@@ -67,6 +67,34 @@ try {
     writeFileSync(output, edited);
     check(label, finalCheck, 1, diagnostic);
   }
+
+  const unlabeledHighRisk = structuredClone(brief);
+  unlabeledHighRisk.localSetup.steps[0].command = "drizzle-kit push";
+  writeFileSync(editedBrief, JSON.stringify(unlabeledHighRisk));
+  check("Unlabeled high-risk setup command", [demo, inventory, editedBrief, output, "--strict"], 1,
+    /Strict mode requires safety metadata/);
+
+  const mislabeledSafe = structuredClone(unlabeledHighRisk);
+  mislabeledSafe.localSetup.steps[0].riskLevel = "safe";
+  writeFileSync(editedBrief, JSON.stringify(mislabeledSafe));
+  check("High-risk command mislabeled safe", [demo, inventory, editedBrief, output, "--strict"], 1,
+    /cannot be labeled riskLevel "safe"/);
+
+  const safeLabeled = structuredClone(unlabeledHighRisk);
+  safeLabeled.localSetup.steps[0].riskLevel = "caution";
+  safeLabeled.localSetup.steps[0].sideEffects = ["db-mutation"];
+  safeLabeled.localSetup.steps[0].requiresConfirmation = true;
+  writeFileSync(editedBrief, JSON.stringify(safeLabeled));
+  check("Labeled high-risk command renders in strict mode", [demo, inventory, editedBrief, output, "--strict"], 0,
+    /Wrote onboarding report/);
+  const renderedSafety = readFileSync(output, "utf8");
+  assert.match(renderedSafety, /\*\*Command safety · Caution\*\* · modifies database · confirm before running/);
+  check("Safety warning passes final check", [demo, inventory, editedBrief, output, "--check", "--strict"], 0,
+    /Verified .*test guards/);
+
+  writeFileSync(output, renderedSafety.replace(/\*\*Command safety · Caution\*\*[^\n]+/, ""));
+  check("Removed command safety warning", [demo, inventory, editedBrief, output, "--check", "--strict"], 1,
+    /Keep the generated command safety warning before `drizzle-kit push`/);
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }

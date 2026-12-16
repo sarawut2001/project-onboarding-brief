@@ -1,7 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
-import { entryPoint, openRepository, readEvidenceFile, startupFileStatus, validateCommandDirectory } from "./repository.js";
+import {
+  formatCommandSafetyLine,
+  inspectCommandSafety,
+  validateCommandSafetyDeclaration,
+} from "./command-safety.js";
+import { entryPoint, isMainModule, openRepository, readEvidenceFile, startupFileStatus, validateCommandDirectory } from "./repository.js";
 import { briefSchema, evidenceSchema, type Brief, type Citation, type Evidence } from "./schema.js";
 
 function escapeMarkdown(text: string): string {
@@ -76,7 +80,7 @@ function startupCommandBlocks(lines: string[], heading: string, blockedLabel: st
 }
 
 function testCommandBlocks(lines: string[]) {
-  type TestEntry = { anchors: number; scripts: string[] };
+  type TestEntry = { anchors: number; scripts: string[]; before: string[] };
   const tests = new Map<string, TestEntry>();
   let entry: TestEntry | undefined;
   for (const block of markdownBlocks(lines)) {
@@ -87,11 +91,13 @@ function testCommandBlocks(lines: string[]) {
     const marker = block.text.match(/^ {0,3}<a id="first-task-test-([a-z][\da-z_]*)"><\/a>[ \t]*$/);
     if (marker) {
       const [, id] = marker;
-      entry = tests.get(id) ?? { anchors: 0, scripts: [] };
+      entry = tests.get(id) ?? { anchors: 0, scripts: [], before: [] };
       entry.anchors++;
       tests.set(id, entry);
     } else if (/^ {0,3}(?:#{1,3}\s|<a id="first-task-gap-)/.test(block.text)) {
       entry = undefined;
+    } else if (entry && entry.scripts.length === 0 && block.text.trim()) {
+      entry.before.push(block.text.trim());
     }
   }
   return tests;
@@ -378,42 +384,77 @@ function buildReport(
 
   type StartupCommand = NonNullable<Brief["localSetup"]>["steps"][number];
   const guardedTests = new Map<string, string>();
+  const guardedTestSafety = new Map<string, string>();
+  const locale = brief.locale ?? "en";
+
+  function inspectDeclaredScripts(
+    cwd: string,
+    calls: Array<{ runner: string; name: string }>,
+    strict: boolean,
+  ): string[] {
+    const bodies: string[] = [];
+    let packageScripts: ReturnType<typeof readPackageScripts>;
+    for (const call of calls) {
+      try {
+        packageScripts ??= readPackageScripts(cwd, gitRoot, true);
+      } catch (error) {
+        if (strict) throw error;
+        break;
+      }
+      if (!packageScripts) continue;
+      if (strict) {
+        assertDeclaredScript(packageScripts.manifestPath, packageScripts.scripts, call.name, call.runner);
+      }
+      const body = packageScripts.scripts && Object.hasOwn(packageScripts.scripts, call.name)
+        ? packageScripts.scripts[call.name]
+        : undefined;
+      if (typeof body === "string" && body.trim()) bodies.push(body);
+    }
+    return bodies;
+  }
 
   function showCommand(item: StartupCommand | FirstTaskTest,
-    options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: JsonResultCheck }): string[] {
+    options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: JsonResultCheck }): {
+      lines: string[];
+      safetyGuardLine?: string;
+    } {
     const cwd = validateCommandDirectory(root, gitRoot, item.cwd);
     const { startup, resultCheck } = options ?? {};
-    let packageScripts: ReturnType<typeof readPackageScripts>;
-    const ensureDeclaredScript = (runner: string, name: string, optional: boolean) => {
-      packageScripts ??= readPackageScripts(cwd, gitRoot, optional);
-      if (packageScripts) {
-        assertDeclaredScript(packageScripts.manifestPath, packageScripts.scripts, name, runner);
-      }
-    };
+    const strict = Boolean(renderOptions?.strict);
     let command: string;
+    let resolvedScriptBodies: string[] = [];
     if (typeof item.command === "string") {
-      if (renderOptions?.strict) {
-        for (const call of declaredScriptCalls(item.command)) {
-          ensureDeclaredScript(call.runner, call.name, true);
-        }
-      }
+      resolvedScriptBodies = inspectDeclaredScripts(cwd, declaredScriptCalls(item.command), strict);
       command = item.command;
     } else {
-      ensureDeclaredScript("npm", item.command.name, false);
+      const packageScripts = readPackageScripts(cwd, gitRoot, false)!;
+      assertDeclaredScript(packageScripts.manifestPath, packageScripts.scripts, item.command.name, "npm");
+      const body = packageScripts.scripts?.[item.command.name];
+      if (typeof body === "string" && body.trim()) resolvedScriptBodies = [body];
       const args = item.command.args.length || resultCheck !== undefined
         ? ["--", ...item.command.args.map(shellArgument)] : [];
       command = ["npm", "run", item.command.name, ...args].join(" ");
     }
+
+    const assessment = inspectCommandSafety(command, resolvedScriptBodies);
+    validateCommandSafetyDeclaration(command, item, assessment, { strict });
+    const safetyNotice = formatCommandSafetyLine(item, locale, escapeMarkdown);
+    const safetyGuardLine = safetyNotice?.guardRequired ? safetyNotice.line : undefined;
+
     const details = [
       claim(item), "", `**${copy.workingDirectory}** ${escapeMarkdown(item.cwd === "." ? copy.root : item.cwd)}`, "",
       ...(startup?.rows.length ? [`**${copy.beforeCommand}**`, "", ...startup.rows, ""] : []),
+      ...(safetyNotice ? [safetyNotice.line, ""] : []),
     ];
-    if (startup?.blocked) return [...details, blockedCommand(command), ""];
+    if (startup?.blocked) {
+      return { lines: [...details, blockedCommand(command), ""], safetyGuardLine };
+    }
 
     const script = resultCheck ? checkJsonTestResults(command, resultCheck, root, cwd) : command;
     if (resultCheck && "id" in item && item.id) guardedTests.set(item.id, script);
+    if (safetyGuardLine && "id" in item && item.id) guardedTestSafety.set(item.id, safetyGuardLine);
     const fence = "~".repeat(Math.max(3, ...Array.from(script.matchAll(/~+/g), ([run]) => run.length + 1)));
-    return [...details, `${fence}sh`, script, fence, ""];
+    return { lines: [...details, `${fence}sh`, script, fence, ""], safetyGuardLine };
   }
 
   const fileProducers = new Map<string, number>();
@@ -421,6 +462,7 @@ function buildReport(
   const startupSteps: Array<{
     command: string;
     commandLine: string;
+    safetyGuardLine?: string;
     links: Map<string, { producer: number; count: number }>;
   }> = [];
 
@@ -449,16 +491,18 @@ function buildReport(
     });
     const blocked = checks.some((check) => check.blocked);
     const commandLine = blocked ? blockedCommand(item.command) : item.command;
-    startupSteps.push({ command: item.command, commandLine, links });
-    const command = showCommand(item, { startup: { rows: checks.map(({ row }) => row), blocked } });
-    if (stepNumber === undefined || !item.creates?.length) return command;
+    const { lines: commandLines, safetyGuardLine } = showCommand(item, {
+      startup: { rows: checks.map(({ row }) => row), blocked },
+    });
+    startupSteps.push({ command: item.command, commandLine, safetyGuardLine, links });
+    if (stepNumber === undefined || !item.creates?.length) return commandLines;
 
     if (!blocked) {
       for (const path of item.creates) {
         if (!fileProducers.has(path)) fileProducers.set(path, stepNumber);
       }
     }
-    return [startupAnchor(stepNumber), "", `### ${copy.setupStep} ${stepNumber}`, "", ...command];
+    return [startupAnchor(stepNumber), "", `### ${copy.setupStep} ${stepNumber}`, "", ...commandLines];
   }
 
   function showBlockers(blockers: string[]): string[] {
@@ -545,9 +589,12 @@ function buildReport(
 
   function showTest(test: FirstTaskTest, index: number): string[] {
     const check = separateTests ? test.resultCheck : undefined;
+    const { lines: commandLines } = showCommand(test, {
+      resultCheck: check?.kind === "summary" ? undefined : check,
+    });
     return [
       ...(test.id ? [`<a id="first-task-test-${test.id}"></a>`, "", `#### ${copy.test} ${index + 1}`, ""] : []),
-      ...showCommand(test, { resultCheck: check?.kind === "summary" ? undefined : check }),
+      ...commandLines,
       ...(check?.kind === "summary" ? [`**${copy.testResult}** ${escapeMarkdown(check.expected)}`, ""] : []),
     ];
   }
@@ -634,7 +681,7 @@ function buildReport(
       : [copy.noQuestions]),
     "",
   ].join("\n");
-  return { markdown, provenance, startupSteps, requiredSetupSteps, guardedTests };
+  return { markdown, provenance, startupSteps, requiredSetupSteps, guardedTests, guardedTestSafety };
 }
 
 export function renderReport(
@@ -651,7 +698,8 @@ export function verifyFinalReport(
   finalMarkdown: string,
   options?: RenderOptions,
 ): void {
-  const { provenance, startupSteps, requiredSetupSteps, guardedTests } = buildReport(directory, inventory, brief, output, options);
+  const { provenance, startupSteps, requiredSetupSteps, guardedTests, guardedTestSafety } =
+    buildReport(directory, inventory, brief, output, options);
   const lines = finalMarkdown.split(/\r?\n/);
   const headerEnd = lines.findIndex((line) => line.startsWith("## "));
   const header = headerEnd < 0 ? lines : lines.slice(0, headerEnd);
@@ -659,7 +707,7 @@ export function verifyFinalReport(
   if (!header.includes(provenance)) {
     problems.push(`Restore the generated snapshot header: ${provenance}`);
   }
-  if (guardedTests.size) {
+  if (guardedTests.size || guardedTestSafety.size) {
     const entries = testCommandBlocks(lines);
     for (const [id, script] of guardedTests) {
       const entry = entries.get(id);
@@ -667,8 +715,14 @@ export function verifyFinalReport(
         problems.push(`Restore the generated test guard and its anchor for first-task test "${id}".`);
       }
     }
+    for (const [id, safetyGuardLine] of guardedTestSafety) {
+      const entry = entries.get(id);
+      if (!entry || entry.anchors !== 1 || !entry.before.some((line) => line.includes(safetyGuardLine))) {
+        problems.push(`Keep the generated command safety warning before first-task test "${id}": ${safetyGuardLine}`);
+      }
+    }
   }
-  if (requiredSetupSteps.size) {
+  if (requiredSetupSteps.size || startupSteps.some((step) => step.safetyGuardLine)) {
     const copy = labels[brief.locale ?? "en"];
     const blocks = startupCommandBlocks(lines, `## ${copy.local}`, copy.commandBlocked);
     const lastMatch = new Map<string, number>();
@@ -678,7 +732,7 @@ export function verifyFinalReport(
       if (index !== -1) lastMatch.set(commandLine, index);
       return index;
     });
-    for (const [index, { command, links }] of startupSteps.entries()) {
+    for (const [index, { command, safetyGuardLine, links }] of startupSteps.entries()) {
       const position = positions[index];
       const before = blocks[position]?.before ?? [];
       const commandLabel = inlineCode(command);
@@ -687,6 +741,9 @@ export function verifyFinalReport(
         if (!before.includes(anchor) || lines.filter((line) => line.trim() === anchor).length !== 1) {
           problems.push(`Keep this setup anchor once, in the step before ${commandLabel}: ${anchor}`);
         }
+      }
+      if (safetyGuardLine && !before.some((line) => line.includes(safetyGuardLine))) {
+        problems.push(`Keep the generated command safety warning before ${commandLabel}: ${safetyGuardLine}`);
       }
       for (const [reference, { producer, count }] of links) {
         if (before.filter((line) => line.includes(reference)).length < count) {
@@ -700,7 +757,7 @@ export function verifyFinalReport(
   if (problems.length) throw new Error(`Final report check failed:\n${problems.join("\n")}`);
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isMainModule(import.meta.url)) {
   entryPoint(() => {
     const [directory, inventoryPath, briefPath, output, ...flags] = process.argv.slice(2);
     const validFlags = new Set(["--check", "--strict"]);

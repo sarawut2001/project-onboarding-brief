@@ -21,9 +21,80 @@ export const snapshotSchema = z.object({
   dirty: z.boolean(),
 });
 
+export const packageManagerName = z.enum(["npm", "pnpm", "yarn", "bun"]);
+export const workspaceRole = z.enum([
+  "single-package",
+  "workspace-root",
+  "workspace-member",
+  "root",
+  "standalone-subproject",
+]);
+export const discoveredPackageSchema = z.object({
+  path,
+  directory: z.union([z.literal("."), path]),
+  name: text.nullable(),
+  packageManagerField: text.nullable(),
+  detectedManagers: z.array(packageManagerName),
+  lockfiles: z.array(path),
+  workspaceRole,
+  hasWorkspaces: z.boolean(),
+  scriptNames: z.array(text),
+  frameworks: z.array(text),
+});
+
+export const proxyBoundarySchema = z.object({
+  source: citation,
+  framework: z.enum(["angular-proxy", "next-rewrite", "vite-proxy"]),
+  sourcePath: text,
+  destination: text,
+});
+
+export const appPrefixSchema = z.object({
+  source: citation,
+  framework: z.enum(["nestjs", "elysia", "express", "fastify", "hono"]),
+  directory: z.union([z.literal("."), path]),
+  globalPrefix: text.nullable(),
+  versionType: z.enum(["URI", "HEADER", "MEDIA_TYPE", "CUSTOM"]).nullable(),
+  defaultVersion: text.nullable(),
+});
+
+export const routeBoundarySchema = z.object({
+  source: citation,
+  framework: z.enum(["nestjs", "elysia", "express", "fastify", "hono", "next-app-router"]),
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "ALL"]),
+  localPath: text,
+  mountPrefix: text.nullable(),
+  fullPathHint: text.nullable(),
+});
+
+export const clientBaseUrlSchema = z.object({
+  source: citation,
+  clientName: text,
+  baseUrl: text,
+});
+
+export const clientRequestSchema = z.object({
+  source: citation,
+  client: text,
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "REQUEST"]),
+  rawPath: text,
+  baseUrlHint: text.nullable(),
+  resolvedPathHint: text.nullable(),
+});
+
+export const httpBoundariesSchema = z.object({
+  proxies: z.array(proxyBoundarySchema),
+  appPrefixes: z.array(appPrefixSchema),
+  routes: z.array(routeBoundarySchema),
+  clientBaseUrls: z.array(clientBaseUrlSchema),
+  clientRequests: z.array(clientRequestSchema),
+});
+
 export const evidenceSchema = z.object({
   version: z.literal(1),
   snapshot: snapshotSchema,
+  packageManagers: z.array(packageManagerName).optional(),
+  packages: z.array(discoveredPackageSchema).optional(),
   files: z.array(z.object({
     path,
     kind: z.enum(["source", "test", "manifest", "config", "docs", "schema",
@@ -42,6 +113,7 @@ export const evidenceSchema = z.object({
     name: text,
     kind: z.enum(["function", "class", "interface", "type"]),
   })),
+  httpBoundaries: httpBoundariesSchema.optional(),
   skipped: z.array(z.object({ path, reason: text })),
 });
 
@@ -50,9 +122,32 @@ const claim = z.object({
   status: z.enum(["observed", "inferred"]),
   evidence: z.array(citation).min(1),
 });
+export const commandRiskLevel = z.enum(["safe", "caution", "destructive"]);
+export const commandSideEffect = z.enum([
+  "none",
+  "installs-deps",
+  "starts-service",
+  "writes-files",
+  "db-mutation",
+  "resets-data",
+  "external-deploy",
+]);
+const highImpactSideEffects = new Set<z.infer<typeof commandSideEffect>>([
+  "db-mutation",
+  "resets-data",
+  "external-deploy",
+]);
+
 const componentId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const connection = claim.extend({ from: componentId, to: componentId });
-const command = claim.extend({ cwd: label, command: label });
+const command = claim.extend({
+  cwd: label,
+  command: label,
+  riskLevel: commandRiskLevel.optional(),
+  sideEffects: z.array(commandSideEffect).min(1).optional(),
+  requiresConfirmation: z.boolean().optional(),
+  safetyNote: label.optional(),
+});
 const startupRequirementDetails = claim.extend({ askTeam: label.optional() });
 const startupFilePath = path.refine((value) => !/^[a-z]:/i.test(value), "Expected a path relative to the Git root");
 const startupRequirement = z.discriminatedUnion("kind", [
@@ -129,6 +224,73 @@ export const briefSchema = z.object({
   openQuestions: z.array(label),
 }).superRefine((brief, ctx) => {
   const ids = new Set(brief.components.map(({ id }) => id));
+  const checkCommandSafety = (
+    entry: {
+      riskLevel?: CommandRiskLevel;
+      sideEffects?: CommandSideEffect[];
+      requiresConfirmation?: boolean;
+    },
+    basePath: Array<string | number>,
+  ) => {
+    const effects = entry.sideEffects;
+    if (effects) {
+      if (new Set(effects).size !== effects.length) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "sideEffects"],
+          message: "Command sideEffects must be unique",
+        });
+      }
+      if (effects.includes("none") && effects.length > 1) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "sideEffects"],
+          message: "Command sideEffects cannot combine none with other side effects",
+        });
+      }
+      if (entry.riskLevel === "safe" && effects.some((effect) => effect !== "none")) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "sideEffects"],
+          message: "Safe commands cannot declare mutating or stateful side effects",
+        });
+      }
+      if (entry.riskLevel === "destructive" && effects.includes("none")) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "sideEffects"],
+          message: "Destructive commands cannot declare none in sideEffects",
+        });
+      }
+    }
+    if (entry.requiresConfirmation === false) {
+      if (entry.riskLevel === "destructive") {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "requiresConfirmation"],
+          message: "Destructive commands cannot set requiresConfirmation to false",
+        });
+      } else if (effects?.some((effect) => highImpactSideEffects.has(effect))) {
+        ctx.addIssue({
+          code: "custom",
+          path: [...basePath, "requiresConfirmation"],
+          message: "High-impact side effects cannot set requiresConfirmation to false",
+        });
+      }
+    }
+  };
+
+  if (brief.localSetup) {
+    for (const [index, step] of brief.localSetup.steps.entries()) {
+      checkCommandSafety(step, ["localSetup", "steps", index]);
+    }
+    if (brief.localSetup.verification) {
+      checkCommandSafety(brief.localSetup.verification, ["localSetup", "verification"]);
+    }
+  }
+  for (const [index, test] of brief.firstTask?.tests.entries() ?? []) {
+    checkCommandSafety(test, ["firstTask", "tests", index]);
+  }
   if (ids.size !== brief.components.length) {
     ctx.addIssue({ code: "custom", path: ["components"], message: "Component IDs must be unique" });
   }
@@ -200,5 +362,10 @@ export const briefSchema = z.object({
 });
 
 export type Citation = z.infer<typeof citation>;
+export type PackageManagerName = z.infer<typeof packageManagerName>;
+export type DiscoveredPackage = z.infer<typeof discoveredPackageSchema>;
+export type HttpBoundaries = z.infer<typeof httpBoundariesSchema>;
+export type CommandRiskLevel = z.infer<typeof commandRiskLevel>;
+export type CommandSideEffect = z.infer<typeof commandSideEffect>;
 export type Evidence = z.infer<typeof evidenceSchema>;
 export type Brief = z.infer<typeof briefSchema>;
