@@ -361,6 +361,119 @@ export const briefSchema = z.object({
   }
 });
 
+export const citationDriftStatus = z.enum(["fresh", "shifted", "stale"]);
+
+export const citationDriftSchema = z.object({
+  claimPath: text,
+  status: citationDriftStatus,
+  original: citation,
+  resolved: citation.nullable(),
+  reason: text,
+  evidenceOutdated: z.boolean(),
+});
+
+export const commandDriftSchema = z.object({
+  claimPath: text,
+  command: label,
+  cwd: label,
+  status: z.enum(["fresh", "stale"]),
+  reasons: z.array(text),
+});
+
+export const structuralDriftSchema = z.object({
+  addedFiles: z.array(path),
+  removedFiles: z.array(path),
+  modifiedFiles: z.array(path),
+  renamedFiles: z.array(z.object({ from: path, to: path })),
+  newTestFiles: z.array(path),
+  changedManifests: z.array(path),
+  changedConfigs: z.array(path),
+});
+
+export const markdownLinkDriftSchema = z.object({
+  section: text,
+  label: text,
+  rawTarget: text,
+  path: path.nullable(),
+  startLine: line,
+  endLine: line,
+  status: citationDriftStatus,
+  resolved: citation.nullable().optional(),
+  reason: text,
+});
+
+export const packageDeltaSchema = z.object({
+  path,
+  addedScripts: z.array(text),
+  removedScripts: z.array(text),
+  addedFrameworks: z.array(text),
+  removedFrameworks: z.array(text),
+  managersChanged: z.boolean(),
+});
+
+export const routeKeySchema = z.object({
+  framework: routeBoundarySchema.shape.framework,
+  method: routeBoundarySchema.shape.method,
+  path: text,
+  source: citation,
+});
+
+export const proxyKeySchema = z.object({
+  framework: proxyBoundarySchema.shape.framework,
+  sourcePath: text,
+  destination: text,
+  source: citation,
+});
+
+export const evidenceDiffSchema = z.object({
+  comparablePackages: z.boolean(),
+  comparableBoundaries: z.boolean(),
+  addedPackages: z.array(path),
+  removedPackages: z.array(path),
+  changedPackages: z.array(packageDeltaSchema),
+  addedProxies: z.array(proxyKeySchema),
+  removedProxies: z.array(proxyKeySchema),
+  addedPrefixes: z.array(appPrefixSchema),
+  removedPrefixes: z.array(appPrefixSchema),
+  addedRoutes: z.array(routeKeySchema),
+  removedRoutes: z.array(routeKeySchema),
+  addedClientBaseUrls: z.array(clientBaseUrlSchema),
+  removedClientBaseUrls: z.array(clientBaseUrlSchema),
+  addedDeclarations: z.array(z.object({
+    path,
+    name: text,
+    kind: z.enum(["function", "class", "interface", "type"]),
+    source: citation,
+  })),
+  removedDeclarations: z.array(z.object({
+    path,
+    name: text,
+    kind: z.enum(["function", "class", "interface", "type"]),
+    source: citation,
+  })),
+});
+
+export const freshnessReportSchema = z.object({
+  mode: z.enum(["brief", "markdown"]),
+  overallStatus: citationDriftStatus,
+  baselineSnapshot: snapshotSchema,
+  currentSnapshot: snapshotSchema,
+  summary: z.object({
+    freshCitations: z.number().int().nonnegative(),
+    shiftedCitations: z.number().int().nonnegative(),
+    staleCitations: z.number().int().nonnegative(),
+    staleCommands: z.number().int().nonnegative(),
+    structuralChanges: z.number().int().nonnegative(),
+  }),
+  citations: z.array(citationDriftSchema),
+  commands: z.array(commandDriftSchema),
+  structuralDrift: structuralDriftSchema,
+  evidenceDiff: evidenceDiffSchema.optional(),
+  markdownLinks: z.array(markdownLinkDriftSchema).optional(),
+  markdownHeaderStale: z.boolean().optional(),
+  notices: z.array(text),
+});
+
 export type Citation = z.infer<typeof citation>;
 export type PackageManagerName = z.infer<typeof packageManagerName>;
 export type DiscoveredPackage = z.infer<typeof discoveredPackageSchema>;
@@ -369,3 +482,10 @@ export type CommandRiskLevel = z.infer<typeof commandRiskLevel>;
 export type CommandSideEffect = z.infer<typeof commandSideEffect>;
 export type Evidence = z.infer<typeof evidenceSchema>;
 export type Brief = z.infer<typeof briefSchema>;
+export type CitationDriftStatus = z.infer<typeof citationDriftStatus>;
+export type CitationDrift = z.infer<typeof citationDriftSchema>;
+export type CommandDrift = z.infer<typeof commandDriftSchema>;
+export type StructuralDrift = z.infer<typeof structuralDriftSchema>;
+export type EvidenceDiff = z.infer<typeof evidenceDiffSchema>;
+export type MarkdownLinkDrift = z.infer<typeof markdownLinkDriftSchema>;
+export type FreshnessReport = z.infer<typeof freshnessReportSchema>;

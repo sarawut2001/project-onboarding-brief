@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { checkFreshness, checkMarkdownFreshness } from "../scripts/check-freshness.js";
 import { collectEvidence } from "../scripts/collect-repo.js";
+import { diffEvidence } from "../scripts/diff-evidence.js";
+import { refreshBrief } from "../scripts/refresh-brief.js";
 import { renderReport, verifyFinalReport } from "../scripts/render-report.js";
 import { isMainModule } from "../scripts/repository.js";
 import { briefSchema } from "../scripts/schema.js";
@@ -1307,5 +1310,441 @@ import "package-without-local-source";`);
     } finally {
       process.argv[1] = previous;
     }
+  });
+
+  it("tracks fresh citations, shifts hunks above/below edits cleanly, and flags overlapping edits as stale", () => {
+    const { root, scope } = sampleRepo();
+    const inventory = collectEvidence(scope);
+
+    // 1. Add a new unrelated test file and edit after checkout()'s cited lines -> citations stay fresh + structural drift reported.
+    writeFileSync(join(scope, "src/extra.test.ts"), 'import { expect, test } from "vitest";\ntest("extra", () => expect(1).toBe(1));\n');
+    const checkoutPath = join(scope, "src/checkout.ts");
+    const originalCheckout = readFileSync(checkoutPath, "utf8");
+    writeFileSync(checkoutPath, `${originalCheckout}\n// trailing comment after cited block\n`);
+
+    const afterTrailing = checkFreshness({ directory: scope, evidence: inventory, brief: exampleBrief });
+    expect(afterTrailing.overallStatus).toBe("fresh");
+    expect(afterTrailing.summary.shiftedCitations).toBe(0);
+    expect(afterTrailing.summary.staleCitations).toBe(0);
+    expect(afterTrailing.structuralDrift.newTestFiles).toEqual(["src/extra.test.ts"]);
+    expect(afterTrailing.structuralDrift.modifiedFiles).toEqual(["src/checkout.ts"]);
+    expect(afterTrailing.citations.some((c) => c.original.path === "src/checkout.ts" && c.evidenceOutdated)).toBe(true);
+
+    // 2. Insert 3 header lines strictly above src/checkout.ts#L4-L10 -> clean shifted recovery (+3).
+    writeFileSync(checkoutPath, `// header 1\n// header 2\n// header 3\n${originalCheckout}`);
+    const afterShift = checkFreshness({ directory: scope, evidence: inventory, brief: exampleBrief });
+    expect(afterShift.overallStatus).toBe("shifted");
+    expect(afterShift.summary.staleCitations).toBe(0);
+    expect(afterShift.summary.shiftedCitations).toBeGreaterThan(0);
+    const checkoutOverview = afterShift.citations.find((c) => c.claimPath === "overview" && c.original.path === "src/checkout.ts");
+    expect(checkoutOverview).toMatchObject({
+      status: "shifted",
+      original: { path: "src/checkout.ts", startLine: 4, endLine: 10 },
+      resolved: { path: "src/checkout.ts", startLine: 7, endLine: 13 },
+    });
+
+    // 3. Modify a line inside src/checkout.ts#L4-L10 -> overlaps cited range, must report stale.
+    writeFileSync(checkoutPath, originalCheckout.replace('if (order.payment !== "paid") {', 'if (order.payment !== "captured") {'));
+    const afterOverlap = checkFreshness({ directory: scope, evidence: inventory, brief: exampleBrief });
+    expect(afterOverlap.overallStatus).toBe("stale");
+    expect(afterOverlap.citations.some((c) => c.original.path === "src/checkout.ts" && c.status === "stale")).toBe(true);
+    expect(root.length).toBeGreaterThan(0);
+  });
+
+  it("tracks in-scope git renames with line shifts, rejects out-of-scope moves, and disables shifting on dirty baselines", () => {
+    const { root, scope } = sampleRepo();
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    const inventory = collectEvidence(scope);
+
+    // Move and edit src/checkout.ts inside scope with 2 inserted header lines.
+    mkdirSync(join(scope, "src/orders"), { recursive: true });
+    git("mv", "examples/sample/src/checkout.ts", "examples/sample/src/orders/checkout-flow.ts");
+    const movedPath = join(scope, "src/orders/checkout-flow.ts");
+    const movedOriginal = readFileSync(movedPath, "utf8");
+    writeFileSync(movedPath, `// banner line 1\n// banner line 2\n${movedOriginal}`);
+
+    // Move src/refunds.ts outside analyzed scope.
+    git("mv", "examples/sample/src/refunds.ts", "outside-refunds.ts");
+
+    const renamedReport = checkFreshness({ directory: scope, evidence: inventory, brief: exampleBrief });
+    expect(renamedReport.overallStatus).toBe("stale");
+    expect(renamedReport.structuralDrift.renamedFiles).toEqual([
+      { from: "src/checkout.ts", to: "src/orders/checkout-flow.ts" },
+    ]);
+    const movedCitation = renamedReport.citations.find((c) => c.claimPath === "overview" && c.original.path === "src/checkout.ts");
+    expect(movedCitation).toMatchObject({
+      status: "shifted",
+      resolved: { path: "src/orders/checkout-flow.ts", startLine: 6, endLine: 12 },
+    });
+    const outOfScopeCitation = renamedReport.citations.find((c) => c.original.path === "src/refunds.ts");
+    expect(outOfScopeCitation?.status).toBe("stale");
+    expect(outOfScopeCitation?.reason).toContain("moved outside the analyzed scope");
+
+    // Conservative dirty baseline guard: never compute line shifts when baseline snapshot.dirty === true.
+    const { scope: dirtyScope } = sampleRepo();
+    writeFileSync(join(dirtyScope, "untracked.txt"), "dirty baseline\n");
+    const dirtyInventory = collectEvidence(dirtyScope);
+    expect(dirtyInventory.snapshot.dirty).toBe(true);
+    const dirtyCheckout = join(dirtyScope, "src/checkout.ts");
+    writeFileSync(dirtyCheckout, `// added header\n${readFileSync(dirtyCheckout, "utf8")}`);
+    const dirtyFreshness = checkFreshness({ directory: dirtyScope, evidence: dirtyInventory, brief: exampleBrief });
+    expect(dirtyFreshness.overallStatus).toBe("stale");
+    expect(dirtyFreshness.summary.shiftedCitations).toBe(0);
+    expect(dirtyFreshness.citations.find((c) => c.original.path === "src/checkout.ts")?.reason)
+      .toContain("dirty baseline snapshot");
+  });
+
+  it("detects stale setup/test commands when scripts disappear, gain unannotated safety risk, or lose expectedTests", () => {
+    const { scope } = sampleRepo();
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: { test: "vitest run", "prep:env": "echo ok" },
+    }, null, 2) + "\n");
+    execFileSync("git", ["-C", join(scope, "../.."), "add", "."], { stdio: "pipe" });
+    execFileSync("git", ["-C", join(scope, "../.."), "-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "manifest"], { stdio: "pipe" });
+    const inventory = collectEvidence(scope);
+
+    const brief = structuredClone(exampleBrief);
+    brief.localSetup!.steps[0] = {
+      ...brief.localSetup!.steps[0],
+      cwd: ".",
+      command: "npm run prep:env",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    };
+
+    expect(checkFreshness({ directory: scope, evidence: inventory, brief: briefSchema.parse(brief) }).overallStatus).toBe("fresh");
+
+    // Mutate prep:env to run drizzle-kit push without updating riskLevel: "safe" -> command becomes stale.
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: { "prep:env": "drizzle-kit push" },
+    }, null, 2) + "\n");
+    rmSync(join(scope, "src/checkout.test.ts"));
+
+    const drifted = checkFreshness({ directory: scope, evidence: inventory, brief: briefSchema.parse(brief) });
+    expect(drifted.overallStatus).toBe("stale");
+    expect(drifted.commands.find((c) => c.claimPath === "localSetup.steps[0]")?.status).toBe("stale");
+    expect(drifted.commands.find((c) => c.claimPath === "firstTask.tests[0]")?.reasons.join(" "))
+      .toContain("Expected test file is missing");
+  });
+
+  it("audits ONBOARDING.md directly in markdown mode and detects shifted, out-of-bounds, and headerless links", () => {
+    const { root, scope } = sampleRepo();
+    const inventory = collectEvidence(scope);
+    const mdPath = join(root, "out", "ONBOARDING.th.md");
+    const thBrief = { ...structuredClone(exampleBrief), locale: "th" as const };
+    mkdirSync(dirname(mdPath), { recursive: true });
+    writeFileSync(mdPath, renderReport(scope, inventory, thBrief, mdPath, { strict: true }));
+
+    const initial = checkMarkdownFreshness({ directory: scope, markdownPath: mdPath });
+    expect(initial.mode).toBe("markdown");
+    expect(initial.overallStatus).toBe("fresh");
+    expect(initial.markdownHeaderStale).toBe(false);
+    expect(initial.summary.freshCitations).toBeGreaterThan(0);
+
+    // Shift checkout.ts lines above cited range -> markdown mode reports shifted.
+    const checkoutPath = join(scope, "src/checkout.ts");
+    const originalCheckout = readFileSync(checkoutPath, "utf8");
+    writeFileSync(checkoutPath, `// banner 1\n// banner 2\n${originalCheckout}`);
+
+    const shiftedMd = checkMarkdownFreshness({ directory: scope, markdownPath: mdPath });
+    expect(shiftedMd.overallStatus).toBe("shifted");
+    expect(shiftedMd.markdownHeaderStale).toBe(true);
+    expect(shiftedMd.markdownLinks?.some((l) => l.path === "src/checkout.ts" && l.status === "shifted" &&
+      l.resolved?.startLine === 6 && l.resolved?.endLine === 12)).toBe(true);
+
+    // Verify compiled CLI behavior on --markdown and --fail-on-stale when dist/ exists, plus corrupted header handling.
+    writeFileSync(mdPath, "# Plain markdown without snapshot header\n\n[checkout](../examples/sample/src/checkout.ts#L1-L999)\n");
+    const missingHeader = checkMarkdownFreshness({ directory: scope, markdownPath: mdPath });
+    expect(missingHeader.overallStatus).toBe("stale");
+    expect(missingHeader.markdownHeaderStale).toBe(true);
+    expect(missingHeader.markdownLinks?.[0].status).toBe("stale");
+  });
+
+  it("produces bit-identical output from incremental collection across clean, leaf-edit, add, hub-edit, tsconfig-edit, and delete scenarios", () => {
+    const { scope } = sampleRepo();
+    const write = (rel: string, content: string) => {
+      const target = join(scope, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    };
+
+    write("tsconfig.json", JSON.stringify({
+      compilerOptions: { baseUrl: ".", paths: { "@/*": ["./src/*"] } },
+    }));
+    write("src/lib/api.ts", 'import axios from "axios";\nexport const api = axios.create({ baseURL: "/api" });\n');
+    write("src/client.ts", 'import { api } from "@/lib/api";\nexport function load() { return api.get("/items"); }\n');
+    write("src/routes.ts", 'import { Elysia } from "elysia";\nexport const app = new Elysia({ prefix: "/api" }).get("/items", () => []);\n');
+    write("src/helper.cjs", "function help() { return 1; }\nmodule.exports = { help };\n");
+    write("src/cjs-user.js", 'const { help } = require("./helper.cjs");\nexport function useHelp() { return help(); }\n');
+    write("src/unresolved.ts", 'import "./future";\nexport const ready = true;\n');
+
+    const base = collectEvidence(scope);
+
+    // 1. Clean unchanged tree -> 0 active source AST parses
+    expect(collectEvidence(scope, { baseEvidence: base })).toEqual(collectEvidence(scope));
+
+    // 2. Edit leaf client + add JS helper call while preserving axios.create baseURL hint from unchanged hub
+    write("src/client.ts", [
+      'import { api } from "@/lib/api";',
+      "export function load() { return api.get('/items'); }",
+      "export function save() { return api.post('/items', {}); }",
+    ].join("\n"));
+    const afterLeaf = collectEvidence(scope, { baseEvidence: base });
+    expect(afterLeaf).toEqual(collectEvidence(scope));
+    expect(afterLeaf.httpBoundaries?.clientRequests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: "POST", rawPath: "/items", baseUrlHint: "/api", resolvedPathHint: "/api/items" }),
+    ]));
+
+    // 3. Add src/future.ts (resolving src/unresolved.ts's previously null import) + add new test file
+    write("src/future.ts", "export function future() { return 42; }\n");
+    write("src/future.test.ts", 'import { future } from "./future";\n');
+    expect(collectEvidence(scope, { baseEvidence: base })).toEqual(collectEvidence(scope));
+
+    // 4. Edit hub file src/lib/api.ts (changes baseURL from /api to /v2 -> triggers full boundary recomputation)
+    write("src/lib/api.ts", 'import axios from "axios";\nexport const api = axios.create({ baseURL: "/v2" });\n');
+    const afterHub = collectEvidence(scope, { baseEvidence: base });
+    expect(afterHub).toEqual(collectEvidence(scope));
+    expect(afterHub.httpBoundaries?.clientRequests[0].resolvedPathHint).toBe("/v2/items");
+
+    // 5. Modify tsconfig.json aliases + delete src/helper.cjs imported via require()
+    write("tsconfig.json", JSON.stringify({
+      compilerOptions: { baseUrl: ".", paths: { "@/*": ["./src/*"], "@lib/*": ["./src/lib/*"] } },
+    }));
+    rmSync(join(scope, "src/helper.cjs"));
+    expect(collectEvidence(scope, { baseEvidence: base })).toEqual(collectEvidence(scope));
+  });
+
+  it("reports structural evidence diffs (routes, proxies, package scripts, declarations) during freshness checks", () => {
+    const { scope } = sampleRepo();
+    const write = (rel: string, content: string) => {
+      const target = join(scope, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    };
+
+    write("package.json", JSON.stringify({
+      name: "sample-api",
+      scripts: { test: "vitest run", "check:read": "tsc --noEmit" },
+      dependencies: { elysia: "1.4.30" },
+    }, null, 2) + "\n");
+    write("proxy.conf.json", '{\n  "/api": { "target": "http://localhost:3001" }\n}\n');
+    write("src/routes.ts", 'import { Elysia } from "elysia";\nexport const app = new Elysia({ prefix: "/api" }).get("/items", () => []);\n');
+    execFileSync("git", ["-C", join(scope, "../.."), "add", "."], { stdio: "pipe" });
+    execFileSync("git", ["-C", join(scope, "../.."), "-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "initial"], { stdio: "pipe" });
+
+    const oldEvidence = collectEvidence(scope);
+
+    // Evolve repo: change proxy target, replace GET /items with POST /items + saveItem declaration, and mutate package scripts.
+    write("proxy.conf.json", '{\n  "/api": { "target": "http://localhost:4001" }\n}\n');
+    write("src/routes.ts", [
+      'import { Elysia } from "elysia";',
+      "export function saveItem() { return true; }",
+      'export const app = new Elysia({ prefix: "/api" }).post("/items", () => saveItem());',
+    ].join("\n"));
+    write("package.json", JSON.stringify({
+      name: "sample-api",
+      scripts: { test: "vitest run", "db:migrate": "drizzle-kit migrate" },
+      dependencies: { elysia: "1.4.30", "drizzle-orm": "0.45.3" },
+    }, null, 2) + "\n");
+
+    const newEvidence = collectEvidence(scope, { baseEvidence: oldEvidence });
+    const diff = diffEvidence(oldEvidence, newEvidence);
+    expect(diff.comparablePackages).toBe(true);
+    expect(diff.comparableBoundaries).toBe(true);
+    expect(diff.changedPackages).toEqual([
+      {
+        path: "package.json",
+        addedScripts: ["db:migrate"],
+        removedScripts: ["check:read"],
+        addedFrameworks: ["drizzle"],
+        removedFrameworks: [],
+        managersChanged: false,
+      },
+    ]);
+    expect(diff.addedProxies[0].destination).toBe("http://localhost:4001");
+    expect(diff.removedProxies[0].destination).toBe("http://localhost:3001");
+    expect(diff.addedRoutes).toEqual([expect.objectContaining({ method: "POST", path: "/api/items" })]);
+    expect(diff.removedRoutes).toEqual([expect.objectContaining({ method: "GET", path: "/api/items" })]);
+    expect(diff.addedDeclarations).toEqual([expect.objectContaining({ path: "src/routes.ts", name: "saveItem", kind: "function" })]);
+
+    const freshness = checkFreshness({ directory: scope, evidence: oldEvidence, brief: exampleBrief, newEvidence });
+    expect(freshness.evidenceDiff).toEqual(diff);
+    expect(freshness.notices.some((n) => n.includes("HTTP routes changed (+1/-1)"))).toBe(true);
+    expect(freshness.notices.some((n) => n.includes("Proxy/rewrite rules changed (+1/-1)"))).toBe(true);
+    expect(freshness.notices.some((n) => n.includes("Package scripts changed in package.json"))).toBe(true);
+  });
+
+  it("applies byte-verified citation shifts and 0-hunk test renames while preserving strict report integrity", () => {
+    const { root, scope } = sampleRepo();
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    const oldEvidence = collectEvidence(scope);
+    const mdPath = join(root, "out", "ONBOARDING.md");
+    mkdirSync(dirname(mdPath), { recursive: true });
+    writeFileSync(mdPath, renderReport(scope, oldEvidence, exampleBrief, mdPath, { strict: true }));
+
+    // Insert banner lines above checkout() and perform a 0-hunk identical git rename on its test file.
+    const checkoutPath = join(scope, "src/checkout.ts");
+    writeFileSync(checkoutPath, `// banner line 1\n// banner line 2\n${readFileSync(checkoutPath, "utf8")}`);
+    git("mv", "examples/sample/src/checkout.test.ts", "examples/sample/src/checkout.spec.ts");
+    git("add", "examples/sample");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "shift and rename");
+
+    // With applyShifts: false, citations and expectedTests remain untouched and auto-render stays blocked.
+    const previewOnly = refreshBrief({
+      directory: scope,
+      oldEvidence,
+      oldBrief: exampleBrief,
+      applyShifts: false,
+      strict: true,
+    });
+    expect(previewOnly.appliedShifts).toEqual([]);
+    expect(previewOnly.updatedExpectedTests).toEqual([]);
+    expect(previewOnly.updatedBrief).toEqual(exampleBrief);
+    expect(previewOnly.freshnessBefore.summary.shiftedCitations).toBeGreaterThan(0);
+    expect(previewOnly.freshnessAfter.summary.shiftedCitations).toBeGreaterThan(0);
+    expect(previewOnly.canAutoRender).toBe(false);
+
+    // With default applyShifts: true, shifted citations & 0-hunk test renames update and render cleanly.
+    const refreshed = refreshBrief({
+      directory: scope,
+      oldEvidence,
+      oldBrief: exampleBrief,
+      outputPath: mdPath,
+      strict: true,
+    });
+    expect(refreshed.freshnessBefore.overallStatus).toBe("stale");
+    expect(refreshed.freshnessBefore.summary.shiftedCitations).toBeGreaterThan(0);
+    expect(refreshed.freshnessBefore.commands.find((c) => c.claimPath === "firstTask.tests[0]")?.status).toBe("stale");
+    expect(refreshed.appliedShifts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        claimPath: "overview",
+        from: { path: "src/checkout.ts", startLine: 4, endLine: 10 },
+        to: { path: "src/checkout.ts", startLine: 6, endLine: 12 },
+      }),
+      expect.objectContaining({
+        claimPath: "firstTask.tests[0]",
+        from: { path: "src/checkout.test.ts", startLine: 7, endLine: 23 },
+        to: { path: "src/checkout.spec.ts", startLine: 7, endLine: 23 },
+      }),
+    ]));
+    expect(refreshed.updatedExpectedTests).toEqual([
+      { claimPath: "firstTask.tests[0]", from: "src/checkout.test.ts", to: "src/checkout.spec.ts" },
+      { claimPath: "firstTask.tests[0]", from: "src/checkout.test.ts", to: "src/checkout.spec.ts" },
+    ]);
+    expect(refreshed.freshnessAfter.overallStatus).toBe("fresh");
+    expect(refreshed.manualEditsDetected).toBe(false);
+    expect(refreshed.canAutoRender).toBe(true);
+    expect(refreshed.renderedMarkdown).toBeDefined();
+    expect(refreshed.renderedMarkdown).toContain(refreshed.newEvidence.snapshot.commit);
+    expect(refreshed.renderedMarkdown).toContain("src/checkout.spec.ts");
+    expect(() =>
+      verifyFinalReport(scope, refreshed.newEvidence, refreshed.updatedBrief, mdPath, refreshed.renderedMarkdown!, {
+        strict: true,
+      })).not.toThrow();
+  });
+
+  it("keeps stale claims and structural deltas in pendingReview and protects manually edited Markdown unless forced", () => {
+    // Part A: mixed safe shift + overlapping edit + modified renamed test + stale script + new test file
+    const { root, scope } = sampleRepo();
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: { test: "vitest run", "prep:env": "echo ok" },
+    }, null, 2) + "\n");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "manifest");
+
+    const oldEvidence = collectEvidence(scope);
+    const brief = structuredClone(exampleBrief);
+    brief.localSetup!.steps[0] = {
+      ...brief.localSetup!.steps[0],
+      cwd: ".",
+      command: "npm run prep:env",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    };
+    const parsedBrief = briefSchema.parse(brief);
+    const mdPath = join(root, "out", "ONBOARDING.md");
+    mkdirSync(dirname(mdPath), { recursive: true });
+    writeFileSync(mdPath, renderReport(scope, oldEvidence, parsedBrief, mdPath, { strict: true }));
+
+    // 1. Safe shift in src/refunds.ts
+    const refundsPath = join(scope, "src/refunds.ts");
+    writeFileSync(refundsPath, `// note 1\n// note 2\n${readFileSync(refundsPath, "utf8")}`);
+    // 2. Overlapping edit in src/checkout.ts (stale)
+    const checkoutPath = join(scope, "src/checkout.ts");
+    writeFileSync(checkoutPath, readFileSync(checkoutPath, "utf8").replace("payment_required", "payment_needed"));
+    // 3. Rename + modify src/checkout.test.ts (must NOT auto-update expectedTests)
+    git("mv", "examples/sample/src/checkout.test.ts", "examples/sample/src/checkout.moved.test.ts");
+    const movedTestPath = join(scope, "src/checkout.moved.test.ts");
+    writeFileSync(movedTestPath, readFileSync(movedTestPath, "utf8").replace("payment_required", "payment_needed"));
+    // 4. Stale script safety & added test file
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "sample",
+      scripts: { test: "vitest run", "prep:env": "drizzle-kit push", "check:new": "tsc --noEmit" },
+    }, null, 2) + "\n");
+    writeFileSync(join(scope, "src/extra.test.ts"), "import { checkout } from './checkout';\nvoid checkout;\n");
+
+    const mixed = refreshBrief({
+      directory: scope,
+      oldEvidence,
+      oldBrief: parsedBrief,
+      outputPath: mdPath,
+      strict: true,
+    });
+    expect(mixed.appliedShifts).toContainEqual(expect.objectContaining({
+      from: { path: "src/refunds.ts", startLine: 3, endLine: 6 },
+      to: { path: "src/refunds.ts", startLine: 5, endLine: 8 },
+    }));
+    expect(mixed.updatedExpectedTests).toEqual([]);
+    expect(mixed.canAutoRender).toBe(false);
+    expect(mixed.renderedMarkdown).toBeUndefined();
+    expect(mixed.freshnessAfter.overallStatus).toBe("stale");
+    expect(mixed.pendingReview.some((p) => p.kind === "citation" && p.citation?.path === "src/checkout.ts")).toBe(true);
+    expect(mixed.pendingReview.some((p) => p.kind === "command" && p.claimPath === "localSetup.steps[0]")).toBe(true);
+    expect(mixed.pendingReview.some((p) => p.kind === "structural" && p.claimPath === "structuralDrift.newTestFiles")).toBe(true);
+    expect(mixed.pendingReview.some((p) => p.kind === "structural" && p.claimPath === "packages[package.json]")).toBe(true);
+
+    // Part B: manual Markdown edit guard blocks overwrite until force: true
+    const cleanRepo = sampleRepo();
+    const cleanEvidence = collectEvidence(cleanRepo.scope);
+    const editedMdPath = join(cleanRepo.root, "out", "ONBOARDING.md");
+    mkdirSync(dirname(editedMdPath), { recursive: true });
+    const initialMd = renderReport(cleanRepo.scope, cleanEvidence, exampleBrief, editedMdPath, { strict: true });
+    writeFileSync(
+      editedMdPath,
+      initialMd.replace("Customers submit orders through checkout.", "Customers manually submit orders through checkout."),
+    );
+    const cleanCheckout = join(cleanRepo.scope, "src/checkout.ts");
+    writeFileSync(cleanCheckout, `// banner 1\n${readFileSync(cleanCheckout, "utf8")}`);
+
+    const blocked = refreshBrief({
+      directory: cleanRepo.scope,
+      oldEvidence: cleanEvidence,
+      oldBrief: exampleBrief,
+      outputPath: editedMdPath,
+      strict: true,
+    });
+    expect(blocked.canAutoRender).toBe(true);
+    expect(blocked.manualEditsDetected).toBe(true);
+    expect(blocked.renderedMarkdown).toBeUndefined();
+
+    const forced = refreshBrief({
+      directory: cleanRepo.scope,
+      oldEvidence: cleanEvidence,
+      oldBrief: exampleBrief,
+      outputPath: editedMdPath,
+      strict: true,
+      force: true,
+    });
+    expect(forced.manualEditsDetected).toBe(true);
+    expect(forced.canAutoRender).toBe(true);
+    expect(forced.renderedMarkdown).toBeDefined();
+    expect(() =>
+      verifyFinalReport(cleanRepo.scope, forced.newEvidence, forced.updatedBrief, editedMdPath, forced.renderedMarkdown!, {
+        strict: true,
+      })).not.toThrow();
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "project-onboarding-brief",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,6 +11,8 @@
     "test": "vitest run --exclude \"**/dist/**\" --exclude \"**/out/**\"",
     "collect": "node dist/scripts/collect-repo.js",
     "report": "node dist/scripts/render-report.js",
+    "freshness": "node dist/scripts/check-freshness.js",
+    "refresh": "node dist/scripts/refresh-brief.js",
     "demo": "npm run build && npm run collect -- examples/order-platform out/evidence.json && npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md"
   },
   "dependencies": {

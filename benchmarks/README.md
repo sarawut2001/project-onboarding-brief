@@ -76,4 +76,4 @@ python3 benchmarks/run_market.py \
   --output out/benchmark-v024-candidate --jobs 6
 ```
 
-See the [v0.3.0 discovery, HTTP boundary, and safety verification results](discovery-v030-results.md), the [24-run comparison and evaluation notes](market-v024-results.md), and the [v0.2.5 integrity verification results](integrity-v025-results.md).
+See the [v0.4.0 living documentation, diff, and incremental results](freshness-v040-results.md), the [v0.3.0 discovery, HTTP boundary, and safety verification results](discovery-v030-results.md), the [24-run comparison and evaluation notes](market-v024-results.md), and the [v0.2.5 integrity verification results](integrity-v025-results.md).

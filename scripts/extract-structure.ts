@@ -12,16 +12,63 @@ export interface BoundaryExtractionInput {
   packageDirectories: string[];
 }
 
+export interface IncrementalStructureCache {
+  cachedPaths: Set<string>;
+  hubPaths: Set<string>;
+  imports: Evidence["imports"];
+  declarations: Evidence["declarations"];
+  httpBoundaries?: HttpBoundaries;
+}
+
+function mergeBySourceOrder<T extends { source: Citation }>(
+  cached: T[],
+  fresh: T[],
+  cachedPaths: Set<string>,
+  order: Map<string, number>,
+): T[] {
+  const combined = [
+    ...cached.filter((item) => cachedPaths.has(item.source.path)),
+    ...fresh,
+  ];
+  return combined.sort((a, b) => (order.get(a.source.path) ?? 0) - (order.get(b.source.path) ?? 0));
+}
+
+function routeBucket(framework: HttpBoundaries["routes"][number]["framework"]): number {
+  if (framework === "nestjs") return 0;
+  if (framework === "next-app-router") return 2;
+  return 1;
+}
+
+function mergeRoutes(
+  cached: HttpBoundaries["routes"],
+  fresh: HttpBoundaries["routes"],
+  cachedPaths: Set<string>,
+  order: Map<string, number>,
+): HttpBoundaries["routes"] {
+  const combined = [
+    ...cached.filter((item) => cachedPaths.has(item.source.path)),
+    ...fresh,
+  ];
+  return combined.sort((a, b) => {
+    const bucketDiff = routeBucket(a.framework) - routeBucket(b.framework);
+    if (bucketDiff !== 0) return bucketDiff;
+    return (order.get(a.source.path) ?? 0) - (order.get(b.source.path) ?? 0);
+  });
+}
+
 export function extractStructure(
   sources: Map<string, string>,
   configs: Map<string, string>,
   tests: Set<string>,
   boundaryInput: BoundaryExtractionInput,
+  incremental?: IncrementalStructureCache,
 ): { imports: Evidence["imports"]; declarations: Evidence["declarations"]; httpBoundaries: HttpBoundaries };
 export function extractStructure(
   sources: Map<string, string>,
   configs: Map<string, string>,
   tests: Set<string>,
+  boundaryInput?: undefined,
+  incremental?: IncrementalStructureCache,
 ): { imports: Evidence["imports"]; declarations: Evidence["declarations"] };
 /** Index TypeScript and JavaScript source text selected by the repository collector. */
 export function extractStructure(
@@ -29,6 +76,7 @@ export function extractStructure(
   configs: Map<string, string>,
   tests: Set<string>,
   boundaryInput?: BoundaryExtractionInput,
+  incremental?: IncrementalStructureCache,
 ) {
   const compilerOptions: ts.CompilerOptions = {
     allowJs: true,
@@ -41,14 +89,20 @@ export function extractStructure(
     useInMemoryFileSystem: true,
     compilerOptions,
   });
+  const cachedPaths = incremental?.cachedPaths ?? new Set<string>();
+  const activePaths = [...sources.keys()].filter((path) => !cachedPaths.has(path));
+  const sourceOrder = new Map([...sources.keys()].map((path, index) => [path, index]));
+
   const fileSystem = project.getFileSystem();
   for (const [path, contents] of sources) {
     fileSystem.writeFileSync(`/${path}`, contents);
+  }
+  for (const path of activePaths) {
     project.addSourceFileAtPath(`/${path}`);
   }
   const host = createVirtualModuleHost(fileSystem);
   const resolutionCache = ts.createModuleResolutionCache("/", (name) => name, compilerOptions);
-  const aliasResolverFor = createAliasResolver(fileSystem, configs);
+  const aliasResolverFor = activePaths.length ? createAliasResolver(fileSystem, configs) : undefined;
 
   const resolveImport = (
     filePath: string,
@@ -64,14 +118,14 @@ export function extractStructure(
     return candidate && sources.has(candidate) ? candidate : null;
   };
 
-  const imports: Evidence["imports"] = [];
-  const declarations: Evidence["declarations"] = [];
-  for (const path of sources.keys()) {
+  const freshImports: Evidence["imports"] = [];
+  const freshDeclarations: Evidence["declarations"] = [];
+  for (const path of activePaths) {
     const source = project.getSourceFileOrThrow(`/${path}`);
-    const resolveAlias = aliasResolverFor(`/${path}`, tests.has(path));
+    const resolveAlias = aliasResolverFor!(`/${path}`, tests.has(path));
     for (const node of source.getImportDeclarations()) {
       const specifier = node.getModuleSpecifierValue();
-      imports.push({
+      freshImports.push({
         source: location(path, node),
         specifier,
         target: resolveImport(
@@ -91,7 +145,7 @@ export function extractStructure(
       const arg = args[0];
       if (!Node.isStringLiteral(arg) && !Node.isNoSubstitutionTemplateLiteral(arg)) continue;
       const specifier = arg.getLiteralValue();
-      imports.push({
+      freshImports.push({
         source: location(path, call),
         specifier,
         target: resolveImport(path, specifier, resolveAlias),
@@ -108,18 +162,63 @@ export function extractStructure(
     for (const [kind, nodes] of groups) {
       for (const node of nodes) {
         const name = node.getName();
-        if (name) declarations.push({ kind, name, source: location(path, node) });
+        if (name) freshDeclarations.push({ kind, name, source: location(path, node) });
       }
     }
   }
+
+  const imports = incremental
+    ? mergeBySourceOrder(incremental.imports, freshImports, cachedPaths, sourceOrder)
+    : freshImports;
+  const declarations = incremental
+    ? mergeBySourceOrder(incremental.declarations, freshDeclarations, cachedPaths, sourceOrder)
+    : freshDeclarations;
+
   if (!boundaryInput) return { imports, declarations };
-  const httpBoundaries = extractHttpBoundaries({
+
+  const partialBoundaries = extractHttpBoundaries({
     project,
-    sourcePaths: sources.keys(),
+    sourcePaths: activePaths,
     tests,
     boundaryConfigs: boundaryInput.boundaryConfigs,
     packageDirectories: boundaryInput.packageDirectories,
-    imports,
+    imports: freshImports,
   });
+
+  // If a non-hub incremental file newly defines a global prefix, mount, or axios baseURL, fall back to full extraction.
+  if (incremental?.httpBoundaries && activePaths.length > 0 && (
+    partialBoundaries.appPrefixes.some((item) => !incremental.hubPaths.has(item.source.path)) ||
+    partialBoundaries.clientBaseUrls.some((item) => !incremental.hubPaths.has(item.source.path))
+  )) {
+    return extractStructure(sources, configs, tests, boundaryInput);
+  }
+
+  const httpBoundaries: HttpBoundaries = incremental?.httpBoundaries
+    ? {
+        proxies: partialBoundaries.proxies,
+        appPrefixes: [
+          ...incremental.httpBoundaries.appPrefixes.filter((item) =>
+            item.framework === "nestjs" && cachedPaths.has(item.source.path)),
+          ...partialBoundaries.appPrefixes.filter((item) => item.framework === "nestjs"),
+          ...incremental.httpBoundaries.appPrefixes.filter((item) =>
+            item.framework !== "nestjs" && cachedPaths.has(item.source.path)),
+          ...partialBoundaries.appPrefixes.filter((item) => item.framework !== "nestjs"),
+        ],
+        routes: mergeRoutes(incremental.httpBoundaries.routes, partialBoundaries.routes, cachedPaths, sourceOrder),
+        clientBaseUrls: mergeBySourceOrder(
+          incremental.httpBoundaries.clientBaseUrls,
+          partialBoundaries.clientBaseUrls,
+          cachedPaths,
+          sourceOrder,
+        ),
+        clientRequests: mergeBySourceOrder(
+          incremental.httpBoundaries.clientRequests,
+          partialBoundaries.clientRequests,
+          cachedPaths,
+          sourceOrder,
+        ),
+      }
+    : partialBoundaries;
+
   return { imports, declarations, httpBoundaries };
 }

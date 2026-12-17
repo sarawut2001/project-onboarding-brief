@@ -2,19 +2,13 @@
 
 An Agent Skill that helps a new developer understand an unfamiliar project, run it locally, and get started on a first task.
 
-## What v0.3.0 gives you
+## What v0.4.0 gives you
 
-- **A short project overview** that explains what the system does and who uses it.
-- **Multi-runtime package & lockfile discovery** summarizing package managers (`npm`, `pnpm`, `yarn`, `bun`), lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`), frameworks, and workspace vs standalone subproject structure across TypeScript and JavaScript repositories.
-- **Local setup steps with operational safety metadata** showing working directories, required files, services, settings, file preparation links, blocked-command callouts, and `safe` / `caution` / `destructive` warnings (`sideEffects`, `requiresConfirmation`, `safetyNote`) with `--strict` and `--check` guards for high-risk commands.
-- **A cross-boundary HTTP route & proxy index** (`httpBoundaries`) capturing Angular `proxy.conf.json`, Next.js `rewrites`, Vite dev proxies, NestJS global prefixes/versioning/controllers, Elysia/Express/Fastify/Hono router chains, Next App Router `route.*` handlers, and static Axios/`HttpClient`/`fetch` client call sites.
-- **A first task** with files in reading order and acceptance criteria. The guide lists existing tests separately from tests to add and prefers test scripts declared by the project. In `--strict` mode, Jest and Vitest JSON checks require named `expectedTests` entries, and linked acceptance criteria must cite test files verified by their linked tests. Generated guards fail when wrong cases run or when too few tests pass, including when every test is skipped.
-- **A cited workflow walkthrough** with source links, architecture, and a sequence diagram. The collector can cite TypeScript and JavaScript (`.js`/`.jsx`/`.mjs`/`.cjs`, including `require()`), npm/pnpm/yarn/bun manifests and lockfiles, Nest CLI/Vitest/Jest/Next/Playwright/ESLint/Drizzle configs, Nx configs, and Angular proxy configs with line counts and SHA-256 hashes.
-- **A final report check** (`--check`) that verifies the full Git commit SHA, checks that file preparation links, anchors, and generated command safety warnings stay with the right commands, and ensures each generated shell test guard remains intact under its test anchor after Markdown edits.
-
-The renderer supports English and Thai headings. New briefs use report format 3 and older briefs still render. The report lists services and settings for the developer to confirm locally and displays the source-backed commands to run.
-
-The skill prefers test scripts declared by the project. For npm, the renderer checks the named script in the package at the command's working directory and passes test arguments through it.
+- **Living documentation & drift auditing** (`npm run freshness`) comparing an existing `evidence.json` + `brief.json` (or standalone `ONBOARDING.md` via `--markdown`) against Git history (`git diff -U0 -M`) and the working tree to classify citations as `fresh`, `shifted`, or `stale`, check package script safety drift and missing `expectedTests`, and fail CI cleanly via `--fail-on-stale`.
+- **Safe partial refresh without guesswork** (`npm run refresh`) that applies only byte-identical citation line shifts and 0-hunk `git mv` test renames, preserves stale claims and structural deltas in `pendingReview` (`npm run freshness` / `evidenceDiff`), and refuses to overwrite manually edited `ONBOARDING.md` unless `--force` is passed once stale items are resolved.
+- **Equivalence-verified incremental collection** (`npm run collect -- <target> <new-evidence.json> --base <old-evidence.json>`) reusing unchanged TypeScript/JavaScript AST entries while automatically falling back on `tsconfig*`, package-layout, or boundary-hub changes so incremental output matches full collection bit-for-bit.
+- **Structural evidence diffs** (`diffEvidence`) highlighting added/removed packages, scripts, frameworks, proxies/rewrites, prefixes, routes, client `baseURL`s, and declarations across commits.
+- **Core v0.3.0 capabilities preserved**: A concise project overview, multi-runtime `npm`/`pnpm`/`yarn`/`bun` package & lockfile discovery, local setup with `safe`/`caution`/`destructive` operational risk metadata & guards, cross-boundary `httpBoundaries` extraction, `--strict` `expectedTests` verification, JavaScript/ESM/CJS (`require()`) indexing, English/Thai headings, and `--check` report integrity verification.
 
 ## Install from GitHub
 
@@ -71,8 +65,12 @@ To verify the focused test, copy the whole shell block under **Existing tests yo
 ```sh
 npm run build
 npm run collect -- /path/to/repo out/evidence.json
+npm run collect -- /path/to/repo out/evidence.new.json --base out/evidence.json
 npm run report -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --strict
 npm run report -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --check --strict
+npm run freshness -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --fail-on-stale
+npm run freshness -- --markdown /path/to/repo out/ONBOARDING.md --fail-on-stale
+npm run refresh -- /path/to/repo out/evidence.json /path/to/brief.json out/evidence.new.json out/brief.new.json --output out/ONBOARDING.md --strict
 ```
 
 Run these commands from the skill directory. Use [SKILL.md](SKILL.md) with an agent to inspect the inventory, verify claims against source, and author `brief.json` using [the report format](references/report-format.md).
@@ -85,8 +83,9 @@ Static import targets are resolved within the collected TypeScript and JavaScrip
 
 ## Benchmark report quality
 
-[GitHub Actions CI](.github/workflows/ci.yml) builds the skill, runs the tests, checks the demo report in strict mode, exercises all three test outcomes, and runs the report integrity and command safety checks on pushes and pull requests.
+[GitHub Actions CI](.github/workflows/ci.yml) builds the skill, runs the tests, checks the demo report in strict mode, enforces freshness gates (`--fail-on-stale` for both brief and `--markdown` modes), exercises all three test outcomes, and runs the report integrity, command safety, and shift/refresh guard checks on pushes and pull requests.
 
+- **v0.4.0 Living Documentation, Diff & Incremental Verification**: Across real historical commits in eOffice-v2 (`10c24bbd` → `079e0fc5` → `cf6bd8a6` → `9f7fa96d` / `6fb061c0`), a 1,455-file Ghostfolio clone, and the JS Express fixture, v0.4.0 delivered `100%` bit-identical `--base` incremental collection (up to `6.0x` clean / `5.4x` multi-leaf speedup on Ghostfolio and `2.1x` on a 13-file eOffice-v2 commit), applied byte-verified shifts (`README.md` `+20`/`+38`, `backend/src/app.ts` `+2`/`+4`, `apps/api/src/main.ts` `+2`, 0-hunk JS test rename) cleanly, flagged real overlapping package/proxy/script-safety edits as `stale` with structural route/script deltas, and preserved manually edited Markdown. See the [v0.4.0 verification results](benchmarks/freshness-v040-results.md).
 - **v0.3.0 Discovery, Boundary & Safety Verification**: Across eOffice-v2, Ghostfolio, Nest TypeScript Starter, and a CommonJS/ESM Express JavaScript fixture, v0.3.0 discovered package-manager/subproject structure (`bun.lock`, `pnpm-lock.yaml`, standalone vs workspace packages), indexed JS sources and `require()` edges, extracted proxy/rewrite -> prefix -> route -> client HTTP chains with verified citations, and blocked unlabeled high-risk commands (`db:setup`, `database:migrate`, `deploy`, `db:push`) and stripped safety warnings (`0` false positives on read-only checks). See the [v0.3.0 verification results](benchmarks/discovery-v030-results.md).
 - **v0.2.5 Integrity & Historical Studies**: On Nest TypeScript Starter (Codex CLI) and Ghostfolio (separate Gemini verification), v0.2.5 rejected all four adversarial integrity mutations (`missing_expected_tests`, wrong criterion test citation, removed shell guard, and weakened `process.exit` guard) that v0.2.4 accepted, while rejecting wrong-suite execution (`exit 1`) and preserving first-attempt strict renders. See the [v0.2.5 integrity verification results](benchmarks/integrity-v025-results.md), [v0.2.4 benchmark results](benchmarks/market-v024-results.md) (where v0.2.4 improved first-attempt strict renders from **0/6** to **5/6**), and [reproduction commands](benchmarks/README.md#v024-public-comparison).
 

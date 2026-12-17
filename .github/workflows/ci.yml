@@ -25,6 +25,8 @@ jobs:
         run: |
           npm run demo
           npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --check --strict
+          npm run freshness -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --fail-on-stale
+          npm run freshness -- --markdown examples/order-platform out/ONBOARDING.md --fail-on-stale
       - name: Verify generated test outcomes
         run: node tests/check-demo-test-command.mjs
       - name: Verify demo report integrity

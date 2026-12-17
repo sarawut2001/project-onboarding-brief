@@ -7,14 +7,14 @@ import type { Evidence } from "./schema.js";
 
 const maxFileBytes = 256 * 1024;
 
-function git(root: string, ...args: string[]): string {
+export function runGit(root: string, ...args: string[]): string {
   return execFileSync("git", ["--no-optional-locks", "-C", root, ...args], {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
 function repositoryRoot(directory: string): string {
-  return realpathSync(git(directory, "rev-parse", "--show-toplevel").trimEnd());
+  return realpathSync(runGit(directory, "rev-parse", "--show-toplevel").trimEnd());
 }
 
 function isWithin(root: string, target: string): boolean {
@@ -24,13 +24,13 @@ function isWithin(root: string, target: string): boolean {
 
 export function openRepository(directory: string) {
   const root = realpathSync(directory);
-  const files = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".");
+  const files = runGit(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".");
   const gitRoot = repositoryRoot(root);
   const snapshot: Evidence["snapshot"] = {
-    branch: git(root, "branch", "--show-current").trimEnd() || null,
-    commit: git(root, "rev-parse", "--revs-only", "HEAD").trimEnd() || null,
+    branch: runGit(root, "branch", "--show-current").trimEnd() || null,
+    commit: runGit(root, "rev-parse", "--revs-only", "HEAD").trimEnd() || null,
     scope: relative(gitRoot, root).split(sep).join("/") || ".",
-    dirty: git(root, "-c", "status.relativePaths=true", "status", "--short", "-z",
+    dirty: runGit(root, "-c", "status.relativePaths=true", "status", "--short", "-z",
       "--untracked-files=normal", "--", ".").length > 0,
   };
   return { root, gitRoot, snapshot, paths: [...new Set(files.split("\0").filter(Boolean))].sort() };
@@ -76,6 +76,25 @@ export function startupFileStatus(gitRoot: string, path: string): "present" | "m
   }
 }
 
+export function splitTextLines(text: string): string[] {
+  const lines = text.split(/\r\n|[\n\r\u2028\u2029]/);
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+export function decodePlainTextBuffer(bytes: Buffer) {
+  if (bytes.length > maxFileBytes) throw new Error("File exceeds 256 KiB");
+  if (bytes.includes(0)) throw new Error("File is not plain text");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const lines = splitTextLines(text);
+  return {
+    text,
+    lines,
+    lineCount: lines.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+}
+
 export function readEvidenceFile(root: string, path: string) {
   if (path.split("/").some((part) => !part || part === "." || part === "..") ||
       /[\\\u0000-\u001f]/.test(path)) {
@@ -88,16 +107,8 @@ export function readEvidenceFile(root: string, path: string) {
     throw new Error("Expected a regular file without symlinks");
   }
   if (info.size > maxFileBytes) throw new Error("File exceeds 256 KiB");
-  const bytes = readFileSync(absolute);
-  if (bytes.includes(0)) throw new Error("File is not plain text");
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  const lines = text.split(/\r\n|[\n\r\u2028\u2029]/);
-  if (lines.at(-1) === "") lines.pop();
-  return {
-    text,
-    lineCount: lines.length,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  };
+  const { text, lineCount, sha256 } = decodePlainTextBuffer(readFileSync(absolute));
+  return { text, lineCount, sha256 };
 }
 
 export function isMainModule(metaUrl: string): boolean {

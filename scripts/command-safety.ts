@@ -1,3 +1,5 @@
+import { relative, resolve, sep } from "node:path";
+import { readEvidenceFile } from "./repository.js";
 import type { CommandRiskLevel, CommandSideEffect } from "./schema.js";
 
 export interface CommandSafetyDeclaration {
@@ -199,6 +201,115 @@ const SAFETY_COPY = {
     confirmRecommended: "ควรยืนยันก่อนรัน",
   },
 } as const;
+
+const packageRunners = new Set(["npm", "bun", "pnpm"]);
+const envAssignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** Parse declared `npm/bun/pnpm run <script>` calls outside quotes in a command string. */
+export function declaredScriptCalls(command: string): Array<{ runner: string; name: string }> {
+  const calls: Array<{ runner: string; name: string }> = [];
+  let token = "";
+  let segment: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  const pushToken = () => {
+    if (token) {
+      segment.push(token);
+      token = "";
+    }
+  };
+  const flushSegment = () => {
+    pushToken();
+    let index = 0;
+    while (index < segment.length && envAssignment.test(segment[index])) index++;
+    const [runner, subcommand, scriptName] = segment.slice(index);
+    if (runner && packageRunners.has(runner) && (subcommand === "run" || subcommand === "run-script") &&
+        scriptName && /^[a-z\d][\w.:-]*$/i.test(scriptName)) {
+      calls.push({ runner, name: scriptName });
+    }
+    segment = [];
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (escaped) {
+      token += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "(" || ch === ")") {
+      flushSegment();
+      if (ch === "|" && command[i + 1] === "|") i++;
+      continue;
+    }
+    if (ch === "&" && command[i + 1] === "&") {
+      flushSegment();
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushToken();
+      continue;
+    }
+    token += ch;
+  }
+  flushSegment();
+  return calls;
+}
+
+export function readPackageScripts(
+  cwd: string,
+  gitRoot: string,
+  optional = false,
+): { manifestPath: string; scripts: Record<string, unknown> | undefined } | undefined {
+  const manifestPath = relative(gitRoot, resolve(cwd, "package.json")).split(sep).join("/");
+  let manifestText: string;
+  try {
+    manifestText = readEvidenceFile(gitRoot, manifestPath).text;
+  } catch (error) {
+    if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
+  }
+  let manifest: { scripts?: Record<string, unknown> } | null;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch (error) {
+    throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
+  }
+  const scripts = manifest?.scripts;
+  return {
+    manifestPath,
+    scripts: scripts && typeof scripts === "object" && !Array.isArray(scripts) ? scripts : undefined,
+  };
+}
+
+export function assertDeclaredScript(
+  manifestPath: string,
+  scripts: Record<string, unknown> | undefined,
+  name: string,
+  runner = "npm",
+) {
+  const scriptBody = scripts && Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+  if (typeof scriptBody !== "string" || !scriptBody.trim()) {
+    throw new Error(`${runner} script "${name}" is not declared in ${manifestPath}`);
+  }
+}
 
 export interface RenderedSafetyNotice {
   line: string;

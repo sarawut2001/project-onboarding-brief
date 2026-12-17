@@ -1,8 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import {
+  assertDeclaredScript,
+  declaredScriptCalls,
   formatCommandSafetyLine,
   inspectCommandSafety,
+  readPackageScripts,
   validateCommandSafetyDeclaration,
 } from "./command-safety.js";
 import { entryPoint, isMainModule, openRepository, readEvidenceFile, startupFileStatus, validateCommandDirectory } from "./repository.js";
@@ -22,7 +25,7 @@ function startupAnchor(step: number): string {
   return `<a id="startup-step-${step}"></a>`;
 }
 
-function* markdownBlocks(lines: string[]): Generator<
+export function* markdownBlocks(lines: string[]): Generator<
   { kind: "line"; text: string } | { kind: "fence"; info: string; content: string[] }
 > {
   for (let index = 0; index < lines.length; index++) {
@@ -112,118 +115,11 @@ type JsonResultCheck = Exclude<NonNullable<FirstTaskTest["resultCheck"]>, { kind
 
 export interface RenderOptions {
   strict?: boolean;
-}
-
-const packageRunners = new Set(["npm", "bun", "pnpm"]);
-const envAssignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
-
-function declaredScriptCalls(command: string): Array<{ runner: string; name: string }> {
-  const calls: Array<{ runner: string; name: string }> = [];
-  let token = "";
-  let segment: string[] = [];
-  let quote: "'" | '"' | null = null;
-  let escaped = false;
-
-  const pushToken = () => {
-    if (token) {
-      segment.push(token);
-      token = "";
-    }
-  };
-  const flushSegment = () => {
-    pushToken();
-    let index = 0;
-    while (index < segment.length && envAssignment.test(segment[index])) index++;
-    const [runner, subcommand, scriptName] = segment.slice(index);
-    if (runner && packageRunners.has(runner) && (subcommand === "run" || subcommand === "run-script") &&
-        scriptName && /^[a-z\d][\w.:-]*$/i.test(scriptName)) {
-      calls.push({ runner, name: scriptName });
-    }
-    segment = [];
-  };
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (escaped) {
-      token += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      else token += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "(" || ch === ")") {
-      flushSegment();
-      if (ch === "|" && command[i + 1] === "|") i++;
-      continue;
-    }
-    if (ch === "&" && command[i + 1] === "&") {
-      flushSegment();
-      i++;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      pushToken();
-      continue;
-    }
-    token += ch;
-  }
-  flushSegment();
-  return calls;
+  allowOutdatedEvidence?: boolean;
 }
 
 function shellArgument(value: string): string {
   return /^[\w./:=@+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
-}
-
-function readPackageScripts(
-  cwd: string,
-  gitRoot: string,
-  optional = false,
-): { manifestPath: string; scripts: Record<string, unknown> | undefined } | undefined {
-  const manifestPath = relative(gitRoot, resolve(cwd, "package.json")).split(sep).join("/");
-  let manifestText: string;
-  try {
-    manifestText = readEvidenceFile(gitRoot, manifestPath).text;
-  } catch (error) {
-    if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return undefined;
-    }
-    throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
-  }
-  let manifest: { scripts?: Record<string, unknown> } | null;
-  try {
-    manifest = JSON.parse(manifestText);
-  } catch (error) {
-    throw new Error(`Could not read the npm script manifest: ${manifestPath}`, { cause: error });
-  }
-  const scripts = manifest?.scripts;
-  return {
-    manifestPath,
-    scripts: scripts && typeof scripts === "object" && !Array.isArray(scripts) ? scripts : undefined,
-  };
-}
-
-function assertDeclaredScript(
-  manifestPath: string,
-  scripts: Record<string, unknown> | undefined,
-  name: string,
-  runner = "npm",
-) {
-  const scriptBody = scripts && Object.hasOwn(scripts, name) ? scripts[name] : undefined;
-  if (typeof scriptBody !== "string" || !scriptBody.trim()) {
-    throw new Error(`${runner} script "${name}" is not declared in ${manifestPath}`);
-  }
 }
 
 function checkJsonTestResults(command: string, check: JsonResultCheck, root: string, cwd: string): string {
@@ -349,7 +245,7 @@ function buildReport(
   const copy = labels[brief.locale ?? "en"];
   const blockedCommand = (command: string) => `**${copy.commandBlocked}** ${inlineCode(command)}`;
   const { root, gitRoot, snapshot } = openRepository(directory);
-  if (Object.entries(snapshot).some(([key, value]) =>
+  if (!renderOptions?.allowOutdatedEvidence && Object.entries(snapshot).some(([key, value]) =>
     inventory.snapshot[key as keyof Evidence["snapshot"]] !== value)) {
     throw new Error("Repository snapshot differs from the inventory. Recollect evidence before rendering.");
   }
@@ -363,7 +259,7 @@ function buildReport(
       throw new Error(`Citation outside the inventory: ${ref.path}:${ref.startLine}-${ref.endLine}`);
     }
     const sourcePath = resolve(directory, ref.path);
-    if (!checked.has(ref.path)) {
+    if (!renderOptions?.allowOutdatedEvidence && !checked.has(ref.path)) {
       if (readEvidenceFile(root, ref.path).sha256 !== file.sha256) {
         throw new Error(`Evidence changed: ${ref.path}. Recollect evidence and recheck citations.`);
       }
@@ -600,13 +496,14 @@ function buildReport(
   }
 
   verifyFirstTaskCriteria();
-  const provenance = `${copy.scope} **${escapeMarkdown(snapshot.scope)}** · ${copy.branch} **${escapeMarkdown(snapshot.branch ?? copy.detached)}** · HEAD \`${snapshot.commit ?? copy.unborn}\``;
+  const reportSnapshot = renderOptions?.allowOutdatedEvidence ? inventory.snapshot : snapshot;
+  const provenance = `${copy.scope} **${escapeMarkdown(reportSnapshot.scope)}** · ${copy.branch} **${escapeMarkdown(reportSnapshot.branch ?? copy.detached)}** · HEAD \`${reportSnapshot.commit ?? copy.unborn}\``;
   const markdown = [
     `# ${escapeMarkdown(brief.title)}`,
     "",
     provenance,
     "",
-    snapshot.dirty ? copy.dirty : copy.clean,
+    reportSnapshot.dirty ? copy.dirty : copy.clean,
     "",
     `## ${copy.overview}`,
     "",
