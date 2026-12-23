@@ -42,3 +42,14 @@ Executed on a clean clone of `Ghostfolio` (`c26c3936fcdc7fae6e235a53937a40b951a5
   - Demo baseline passes both `npm run freshness -- --fail-on-stale` and `--markdown --fail-on-stale` with exit `0`.
   - Inserting banner lines above `checkout()` + 0-hunk `git mv` of `src/checkout.test.ts → src/checkout.spec.ts` fails `--fail-on-stale` (exit `1`), heals via `npm run refresh -- --strict` (updating both citations and `expectedTests`), passes `--fail-on-stale` (`0`), and passes `--check --strict` (`0`).
   - Breaking a cited assertion alongside manual prose edits fails `--fail-on-stale` (exit `1`), flags `manualEditsDetected: true`, reports the broken citation in `pendingReview`, and leaves the manually edited Markdown untouched.
+
+## v0.4.1 Runner guards, section-level merge & script body diff
+
+Verified directly on Node.js `v22.17.1` and Bun `v1.4.0` against `eOffice-v2`, `js-express-app`, and CI regression checks:
+
+- **eOffice-v2 (`0fe5e2bc`, Bun `v1.4.0`) — `bun-junit` guard**: Rendering a strict brief citing `frontend/src/features/helpdesk/ticket-create-state.test.ts` with `resultCheck.kind: "bun-junit"`, `minimumPassed: 5`, and `expectedTests` exited `0` (`Verified 5 passing tests.`) on full execution, rejected a filtered single-case pass (`--test-name-pattern='ambiguous create retry'`) with exit `1`, and rejected running a different test file (`ticket-attachment-errors.test.ts`) with exit `1`.
+- **`js-express-app` (`42cc4bd5`, Node `v22.17.1`) — `node-test` guard, section merge & `changedScripts`**:
+  - Hardcoded `"test": "node --test src/orders.test.js"` in `package.json` automatically injected reporter flags via `NODE_OPTIONS`, exiting `0` (`Verified 1 passing tests.`) cleanly.
+  - Editing the `#` title, modifying prose inside `Technology and components`, and adding a custom `## Local Conventions` section merged cleanly (`sectionMerged: true`, `mergeConflicts: []`) while passing `--check --strict`.
+  - Changing `"lint:check"` from `"eslint src"` to `"prettier --write ."` surfaced exact before/after script body diff in `evidenceDiff.changedPackages[0].changedScripts` without breaking compatibility with legacy inventories lacking `packages[].scripts`.
+- **CI runner, merge, and script-body regression guards ([check-demo-report-integrity.mjs](../tests/check-demo-report-integrity.mjs))**: Added automated checks verifying live `node-test` guard execution & skip rejection (`exit 1`), section-level Markdown merge + `--check --strict`, and `changedScripts` detection under Node 22.

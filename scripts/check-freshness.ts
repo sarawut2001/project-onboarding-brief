@@ -431,6 +431,9 @@ export function checkFreshness(input: {
     if (pkg.addedScripts.length || pkg.removedScripts.length) {
       notices.push(`Package scripts changed in ${pkg.path}: +[${pkg.addedScripts.join(", ")}] -[${pkg.removedScripts.join(", ")}]`);
     }
+    if (pkg.changedScripts.length) {
+      notices.push(`Package scripts modified in ${pkg.path}: ${pkg.changedScripts.map((s) => s.name).join(", ")}`);
+    }
   }
 
   if (input.markdownPath) {

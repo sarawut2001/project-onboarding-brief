@@ -65,14 +65,24 @@ export function diffEvidence(oldEvidence: Evidence, newEvidence: Evidence): Evid
         continue;
       }
       const scriptDiff = diffSets(oldPkg.scriptNames, currPkg.scriptNames);
+      const changedScripts: Array<{ name: string; before: string; after: string }> = [];
+      if (oldPkg.scripts && currPkg.scripts) {
+        for (const name of Object.keys(currPkg.scripts).sort()) {
+          if (!Object.hasOwn(oldPkg.scripts, name)) continue;
+          const before = oldPkg.scripts[name];
+          const after = currPkg.scripts[name];
+          if (before !== after) changedScripts.push({ name, before, after });
+        }
+      }
       const fwDiff = diffSets(oldPkg.frameworks, currPkg.frameworks);
       const managersChanged = oldPkg.detectedManagers.join(",") !== currPkg.detectedManagers.join(",");
-      if (scriptDiff.added.length || scriptDiff.removed.length ||
+      if (scriptDiff.added.length || scriptDiff.removed.length || changedScripts.length ||
           fwDiff.added.length || fwDiff.removed.length || managersChanged) {
         changedPackages.push({
           path: pkgPath,
           addedScripts: scriptDiff.added,
           removedScripts: scriptDiff.removed,
+          changedScripts,
           addedFrameworks: fwDiff.added,
           removedFrameworks: fwDiff.removed,
           managersChanged,

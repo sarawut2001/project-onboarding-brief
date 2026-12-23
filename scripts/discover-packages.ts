@@ -39,6 +39,7 @@ interface ParsedManifest {
   workspacePatterns: string[];
   hasWorkspaceContainer: boolean;
   scriptNames: string[];
+  scripts: Record<string, string>;
   frameworks: string[];
   managers: Set<PackageManagerName>;
 }
@@ -188,6 +189,14 @@ export function discoverPackages(input: {
     const scriptNames = isRecord(json.scripts)
       ? Object.keys(json.scripts).filter((key) => key.trim().length > 0)
       : [];
+    const scripts: Record<string, string> = {};
+    if (isRecord(json.scripts)) {
+      for (const key of Object.keys(json.scripts).sort()) {
+        if (!key.trim()) continue;
+        const val = json.scripts[key];
+        if (typeof val === "string") scripts[key] = val;
+      }
+    }
 
     for (const manager of managers) globalManagers.add(manager);
 
@@ -202,6 +211,7 @@ export function discoverPackages(input: {
       workspacePatterns: patterns,
       hasWorkspaceContainer: hasWorkspacesField || hasPnpmWorkspace || hasNxContainer,
       scriptNames,
+      scripts,
       frameworks: detectFrameworks(json),
       managers,
     });
@@ -249,6 +259,7 @@ export function discoverPackages(input: {
       workspaceRole: role,
       hasWorkspaces: pkg.hasWorkspacesField,
       scriptNames: pkg.scriptNames,
+      scripts: pkg.scripts,
       frameworks: pkg.frameworks,
     };
   });

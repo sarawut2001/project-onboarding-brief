@@ -714,6 +714,10 @@ import "package-without-local-source";`);
         workspaceRole: "standalone-subproject",
         hasWorkspaces: false,
         scriptNames: ["dev", "db:setup"],
+        scripts: {
+          "db:setup": "bun src/scripts/setup-db.ts",
+          dev: "bun --watch src/index.ts",
+        },
         frameworks: ["drizzle", "elysia"],
       },
       {
@@ -726,6 +730,10 @@ import "package-without-local-source";`);
         workspaceRole: "standalone-subproject",
         hasWorkspaces: false,
         scriptNames: ["dev", "build"],
+        scripts: {
+          build: "next build",
+          dev: "bun --bun next dev",
+        },
         frameworks: ["next", "react"],
       },
       {
@@ -738,6 +746,7 @@ import "package-without-local-source";`);
         workspaceRole: "root",
         hasWorkspaces: false,
         scriptNames: [],
+        scripts: {},
         frameworks: [],
       },
     ]));
@@ -1558,6 +1567,7 @@ import "package-without-local-source";`);
         path: "package.json",
         addedScripts: ["db:migrate"],
         removedScripts: ["check:read"],
+        changedScripts: [],
         addedFrameworks: ["drizzle"],
         removedFrameworks: [],
         managersChanged: false,
@@ -1706,30 +1716,71 @@ import "package-without-local-source";`);
     expect(mixed.pendingReview.some((p) => p.kind === "command" && p.claimPath === "localSetup.steps[0]")).toBe(true);
     expect(mixed.pendingReview.some((p) => p.kind === "structural" && p.claimPath === "structuralDrift.newTestFiles")).toBe(true);
     expect(mixed.pendingReview.some((p) => p.kind === "structural" && p.claimPath === "packages[package.json]")).toBe(true);
+  });
 
-    // Part B: manual Markdown edit guard blocks overwrite until force: true
+  it("merges manual Markdown prose and custom sections per-section while blocking conflicting guard updates unless forced", () => {
     const cleanRepo = sampleRepo();
+    const cleanGit = (...args: string[]) => execFileSync("git", ["-C", cleanRepo.root, ...args], { stdio: "pipe" });
     const cleanEvidence = collectEvidence(cleanRepo.scope);
     const editedMdPath = join(cleanRepo.root, "out", "ONBOARDING.md");
     mkdirSync(dirname(editedMdPath), { recursive: true });
     const initialMd = renderReport(cleanRepo.scope, cleanEvidence, exampleBrief, editedMdPath, { strict: true });
-    writeFileSync(
-      editedMdPath,
-      initialMd.replace("Customers submit orders through checkout.", "Customers manually submit orders through checkout."),
-    );
+
+    // Edit title, prose inside "Project in a minute", and add a custom section; keep "Your first task" untouched.
+    const polishedMd = `${initialMd
+      .replace("# Order platform onboarding", "# Team custom onboarding")
+      .replace("Customers submit orders through checkout.", "Customers manually submit orders through checkout.")}\n## Team Notes\nExtra team checklist preserved across refreshes.\n`;
+    writeFileSync(editedMdPath, polishedMd);
+
+    // Commit a header shift in src/checkout.ts and a 0-hunk rename in src/checkout.test.ts.
     const cleanCheckout = join(cleanRepo.scope, "src/checkout.ts");
     writeFileSync(cleanCheckout, `// banner 1\n${readFileSync(cleanCheckout, "utf8")}`);
+    cleanGit("mv", "examples/sample/src/checkout.test.ts", "examples/sample/src/checkout.spec.ts");
+    cleanGit("add", ".");
+    cleanGit("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "shift and rename");
 
-    const blocked = refreshBrief({
+    const merged = refreshBrief({
       directory: cleanRepo.scope,
       oldEvidence: cleanEvidence,
       oldBrief: exampleBrief,
       outputPath: editedMdPath,
       strict: true,
     });
-    expect(blocked.canAutoRender).toBe(true);
-    expect(blocked.manualEditsDetected).toBe(true);
-    expect(blocked.renderedMarkdown).toBeUndefined();
+    expect(merged.canAutoRender).toBe(true);
+    expect(merged.manualEditsDetected).toBe(true);
+    expect(merged.sectionMerged).toBe(true);
+    expect(merged.mergeConflicts).toEqual([]);
+    expect(merged.renderedMarkdown).toBeDefined();
+    expect(merged.renderedMarkdown).toContain("# Team custom onboarding");
+    expect(merged.renderedMarkdown).toContain("Customers manually submit orders through checkout.");
+    expect(merged.renderedMarkdown).toContain("## Team Notes\n\nExtra team checklist preserved across refreshes.");
+    expect(merged.renderedMarkdown).toContain("checkout.ts#L5-L11");
+    expect(merged.renderedMarkdown).toContain("src/checkout.spec.ts");
+    expect(merged.renderedMarkdown).toContain(merged.newEvidence.snapshot.commit!);
+    expect(() =>
+      verifyFinalReport(cleanRepo.scope, merged.newEvidence, merged.updatedBrief, editedMdPath, merged.renderedMarkdown!, {
+        strict: true,
+      })).not.toThrow();
+
+    // Now manually edit a line inside "Your first task" where the generated test guard also changed -> must conflict and block overwrite.
+    const conflictMd = polishedMd.replace(
+      "Check where an unpaid order is rejected",
+      "Custom first-task wording conflict",
+    );
+    expect(conflictMd).not.toBe(polishedMd);
+    writeFileSync(editedMdPath, conflictMd);
+    const conflicted = refreshBrief({
+      directory: cleanRepo.scope,
+      oldEvidence: cleanEvidence,
+      oldBrief: exampleBrief,
+      outputPath: editedMdPath,
+      strict: true,
+    });
+    expect(conflicted.canAutoRender).toBe(true);
+    expect(conflicted.manualEditsDetected).toBe(true);
+    expect(conflicted.sectionMerged).toBe(false);
+    expect(conflicted.mergeConflicts.some((msg) => msg.includes("## Your first task"))).toBe(true);
+    expect(conflicted.renderedMarkdown).toBeUndefined();
 
     const forced = refreshBrief({
       directory: cleanRepo.scope,
@@ -1740,11 +1791,296 @@ import "package-without-local-source";`);
       force: true,
     });
     expect(forced.manualEditsDetected).toBe(true);
+    expect(forced.sectionMerged).toBe(false);
+    expect(forced.mergeConflicts).toEqual([]);
     expect(forced.canAutoRender).toBe(true);
     expect(forced.renderedMarkdown).toBeDefined();
     expect(() =>
       verifyFinalReport(cleanRepo.scope, forced.newEvidence, forced.updatedBrief, editedMdPath, forced.renderedMarkdown!, {
         strict: true,
       })).not.toThrow();
+  }, 15_000);
+
+  it("renders and enforces node-test guards across pre-positional args, NODE_OPTIONS scripts, wrong files, and skips", () => {
+    const { scope } = sampleRepo();
+    mkdirSync(join(scope, "src"), { recursive: true });
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "node-runner-sample",
+      scripts: {
+        bare: "node --test",
+        scoped: "node --test src/orders.test.mjs",
+      },
+    }, null, 2) + "\n");
+    writeFileSync(join(scope, "src/orders.test.mjs"), [
+      'import { describe, it } from "node:test";',
+      'import assert from "node:assert/strict";',
+      'describe("Orders", () => {',
+      '  describe("Create", () => {',
+      '    it("accepts paid order", () => assert.equal(1, 1));',
+      '    it.skip("skipped future case", () => assert.equal(1, 2));',
+      "  });",
+      "});",
+    ].join("\n") + "\n");
+    writeFileSync(join(scope, "src/other.test.mjs"), [
+      'import { describe, it } from "node:test";',
+      'import assert from "node:assert/strict";',
+      'describe("Orders", () => {',
+      '  describe("Create", () => {',
+      '    it("accepts paid order", () => assert.equal(1, 1));',
+      "  });",
+      "});",
+    ].join("\n") + "\n");
+    execFileSync("git", ["-C", join(scope, "../.."), "add", "."], { stdio: "pipe" });
+    execFileSync("git", ["-C", join(scope, "../.."), "-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "node test fixture"], { stdio: "pipe" });
+
+    const inventory = collectEvidence(scope);
+    const mdPath = join(scope, "../..", "out", "NODE_ONBOARDING.md");
+    mkdirSync(dirname(mdPath), { recursive: true });
+
+    const makeBrief = (cmd: NonNullable<ReturnType<typeof briefSchema.parse>["firstTask"]>["tests"][number]["command"]) => {
+      const b = structuredClone(exampleBrief);
+      b.localSetup!.steps[0] = {
+        ...b.localSetup!.steps[0],
+        cwd: ".",
+        command: "npm run bare -- --version",
+        riskLevel: "safe",
+        sideEffects: ["none"],
+      };
+      b.firstTask!.criteria[0] = {
+        text: "Paid orders pass node:test verification.",
+        status: "observed",
+        evidence: [{ path: "src/orders.test.mjs", startLine: 5, endLine: 5 }],
+        verification: { kind: "tests", ids: ["node_orders"] },
+      };
+      b.firstTask!.tests = [{
+        id: "node_orders",
+        text: "Run node:test cases for order creation.",
+        status: "observed",
+        evidence: [{ path: "src/orders.test.mjs", startLine: 3, endLine: 7 }],
+        cwd: ".",
+        command: cmd,
+        riskLevel: "safe",
+        sideEffects: ["none"],
+        resultCheck: {
+          kind: "node-test",
+          minimumPassed: 1,
+          expectedTests: [{ path: "src/orders.test.mjs", fullName: "Orders Create accepts paid order" }],
+        },
+      }];
+      return briefSchema.parse(b);
+    };
+
+    // 1. Bare npm-script puts --test-reporter before args without needing NODE_OPTIONS.
+    const prePosReport = renderReport(scope, inventory, makeBrief({
+      kind: "npm-script",
+      name: "bare",
+      args: ["src/orders.test.mjs"],
+    }), mdPath, { strict: true });
+    const prePosGuard = prePosReport.match(/^~~~sh\n(\([\s\S]*?^CHECK_TEST_RESULTS\n\))\n~~~$/m)?.[1];
+    expect(prePosGuard).toBeDefined();
+    expect(prePosGuard).not.toContain("NODE_OPTIONS");
+    expect(() =>
+      verifyFinalReport(scope, inventory, makeBrief({
+        kind: "npm-script",
+        name: "bare",
+        args: ["src/orders.test.mjs"],
+      }), mdPath, prePosReport, { strict: true })).not.toThrow();
+
+    const passRun = spawnSync("sh", ["-c", prePosGuard!], { cwd: scope, encoding: "utf8" });
+    expect(passRun.status).toBe(0);
+    expect(passRun.stdout).toContain("Verified 1 passing tests.");
+
+    // Tamper guard to run other.test.mjs -> must exit 1 because expected file didn't pass.
+    const wrongFileGuard = prePosGuard!.replace("src/orders.test.mjs", "src/other.test.mjs");
+    const wrongFileRun = spawnSync("sh", ["-c", wrongFileGuard], { cwd: scope, encoding: "utf8" });
+    expect(wrongFileRun.status).toBe(1);
+    expect(wrongFileRun.stderr).toContain("Expected test did not pass in src/orders.test.mjs");
+
+    // 2. Hardcoded positional script uses NODE_OPTIONS injection cleanly and rejects all-skipped filter.
+    const scopedReport = renderReport(scope, inventory, makeBrief("npm run scoped"), mdPath, { strict: true });
+    const scopedGuard = scopedReport.match(/^~~~sh\n(\([\s\S]*?^CHECK_TEST_RESULTS\n\))\n~~~$/m)?.[1];
+    expect(scopedGuard).toContain("NODE_OPTIONS=");
+    const scopedPass = spawnSync("sh", ["-c", scopedGuard!], { cwd: scope, encoding: "utf8" });
+    expect(scopedPass.status).toBe(0);
+    expect(scopedPass.stdout).toContain("Verified 1 passing tests.");
+
+    const skippedGuard = prePosGuard!.replace("src/orders.test.mjs", "--test-name-pattern='skipped future case' src/orders.test.mjs");
+    const skippedRun = spawnSync("sh", ["-c", skippedGuard], { cwd: scope, encoding: "utf8" });
+    expect(skippedRun.status).toBe(1);
+  });
+
+  it("renders and validates bun-junit XML guards including nested describe hierarchy, XML entities, and skip rejection", () => {
+    const { scope } = sampleRepo();
+    mkdirSync(join(scope, "src"), { recursive: true });
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "bun-runner-sample",
+      scripts: { test: "bun test" },
+    }, null, 2) + "\n");
+    writeFileSync(join(scope, "src/orders.test.ts"), [
+      'import { describe, expect, test } from "bun:test";',
+      'describe("Outer > Scope", () => {',
+      '  describe("Inner", () => {',
+      '    test("saves & verifies", () => expect(1).toBe(1));',
+      '    test.skip("skipped case", () => expect(1).toBe(1));',
+      "  });",
+      "});",
+    ].join("\n") + "\n");
+    execFileSync("git", ["-C", join(scope, "../.."), "add", "."], { stdio: "pipe" });
+    execFileSync("git", ["-C", join(scope, "../.."), "-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "bun fixture"], { stdio: "pipe" });
+
+    const inventory = collectEvidence(scope);
+    const mdPath = join(scope, "../..", "out", "BUN_ONBOARDING.md");
+    mkdirSync(dirname(mdPath), { recursive: true });
+
+    const brief = structuredClone(exampleBrief);
+    brief.localSetup!.steps[0] = {
+      ...brief.localSetup!.steps[0],
+      cwd: ".",
+      command: "npm run test -- --version",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    };
+    brief.firstTask!.criteria[0] = {
+      text: "Nested Bun test verifies save path.",
+      status: "observed",
+      evidence: [{ path: "src/orders.test.ts", startLine: 4, endLine: 4 }],
+      verification: { kind: "tests", ids: ["bun_orders"] },
+    };
+    brief.firstTask!.tests = [{
+      id: "bun_orders",
+      text: "Run Bun test suite for orders.",
+      status: "observed",
+      evidence: [{ path: "src/orders.test.ts", startLine: 2, endLine: 6 }],
+      cwd: ".",
+      command: "bun test src/orders.test.ts",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+      resultCheck: {
+        kind: "bun-junit",
+        minimumPassed: 1,
+        expectedTests: [{ path: "src/orders.test.ts", fullName: "Outer > Scope Inner saves & verifies" }],
+      },
+    }];
+    const parsedBrief = briefSchema.parse(brief);
+    const report = renderReport(scope, inventory, parsedBrief, mdPath, { strict: true });
+    expect(() => verifyFinalReport(scope, inventory, parsedBrief, mdPath, report, { strict: true })).not.toThrow();
+
+    // Missing expectedTests in strict mode must fail.
+    const noExpected = structuredClone(parsedBrief);
+    delete (noExpected.firstTask!.tests[0].resultCheck as { expectedTests?: unknown }).expectedTests;
+    expect(() => renderReport(scope, inventory, noExpected, mdPath, { strict: true }))
+      .toThrow(/Strict mode requires expectedTests for first-task test "bun_orders" \(bun-junit\)/);
+
+    // Extract inline Node checker script and validate against real Bun JUnit XML structure.
+    const nodeMatch = report.match(/^  node --input-type=commonjs - "\$test_report" ([^\n]+) <<'CHECK_TEST_RESULTS'\n([\s\S]*?)\nCHECK_TEST_RESULTS$/m);
+    expect(nodeMatch).toBeDefined();
+    const argParts = nodeMatch![1].match(/^\S+\s+([\s\S]+)$/);
+    const expectedJson = JSON.stringify([{ path: "src/orders.test.ts", fullName: "Outer > Scope Inner saves & verifies" }]);
+    expect(argParts?.[1]).toBe(`'${expectedJson}'`);
+
+    const checkerScript = nodeMatch![2];
+    const xmlPath = join(scope, "bun.xml");
+    const runXmlCheck = (xml: string) => {
+      writeFileSync(xmlPath, xml);
+      return spawnSync(process.execPath, ["--input-type=commonjs", "-", xmlPath, "1", expectedJson], {
+        cwd: scope,
+        input: checkerScript,
+        encoding: "utf8",
+      });
+    };
+
+    // Valid Bun nested XML (note Bun's reversed classname attr must not override top-down <testsuite> stack!)
+    const validRun = runXmlCheck([
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<testsuites name="bun test" tests="2" assertions="1" failures="0" skipped="1">',
+      '  <testsuite name="src/orders.test.ts" file="src/orders.test.ts" tests="2" failures="0" skipped="1">',
+      '    <testsuite name="Outer &gt; Scope" file="src/orders.test.ts" line="2" tests="2" failures="0" skipped="1">',
+      '      <testsuite name="Inner" file="src/orders.test.ts" line="3" tests="2" failures="0" skipped="1">',
+      '        <testcase name="saves &amp; verifies" classname="Inner &gt; Outer &gt; Scope" file="src/orders.test.ts" line="4" />',
+      '        <testcase name="skipped case" classname="Inner &gt; Outer &gt; Scope" file="src/orders.test.ts" line="5"><skipped /></testcase>',
+      "      </testsuite>",
+      "    </testsuite>",
+      "  </testsuite>",
+      "</testsuites>",
+    ].join("\n"));
+    expect(validRun.status).toBe(0);
+    expect(validRun.stdout).toContain("Verified 1 passing tests.");
+
+    // Skipped expected case fails even if another case passed.
+    const skippedExpectedRun = runXmlCheck([
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<testsuites name="bun test" tests="2" failures="0" skipped="1">',
+      '  <testsuite name="src/orders.test.ts" file="src/orders.test.ts" tests="2" failures="0" skipped="1">',
+      '    <testsuite name="Outer &gt; Scope" file="src/orders.test.ts" line="2">',
+      '      <testsuite name="Inner" file="src/orders.test.ts" line="3">',
+      '        <testcase name="saves &amp; verifies" file="src/orders.test.ts" line="4"><skipped /></testcase>',
+      '        <testcase name="other case" file="src/orders.test.ts" line="5" />',
+      "      </testsuite>",
+      "    </testsuite>",
+      "  </testsuite>",
+      "</testsuites>",
+    ].join("\n"));
+    expect(skippedExpectedRun.status).toBe(1);
+
+    // Real bun execution when bun binary is available in environment.
+    if (spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0) {
+      const bunGuard = report.match(/^~~~sh\n(\([\s\S]*?^CHECK_TEST_RESULTS\n\))\n~~~$/m)?.[1];
+      const liveBun = spawnSync("sh", ["-c", bunGuard!], { cwd: scope, encoding: "utf8" });
+      expect(liveBun.status).toBe(0);
+      expect(liveBun.stdout).toContain("Verified 1 passing tests.");
+    }
+  });
+
+  it("detects package script body modifications in diffEvidence while staying compatible with legacy evidence", () => {
+    const { scope } = sampleRepo();
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "script-body-sample",
+      scripts: { test: "vitest run", "lint:check": "eslint src" },
+    }, null, 2) + "\n");
+    execFileSync("git", ["-C", join(scope, "../.."), "add", "."], { stdio: "pipe" });
+    execFileSync("git", ["-C", join(scope, "../.."), "-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "scripts init"], { stdio: "pipe" });
+
+    const oldEvidence = collectEvidence(scope);
+    expect(oldEvidence.packages?.[0].scripts).toEqual({
+      "lint:check": "eslint src",
+      test: "vitest run",
+    });
+
+    // Modify lint:check script body cleanly without adding/removing script names.
+    writeFileSync(join(scope, "package.json"), JSON.stringify({
+      name: "script-body-sample",
+      scripts: { test: "vitest run", "lint:check": "prettier --write ." },
+    }, null, 2) + "\n");
+
+    const newEvidence = collectEvidence(scope, { baseEvidence: oldEvidence });
+    expect(newEvidence).toEqual(collectEvidence(scope));
+
+    const diff = diffEvidence(oldEvidence, newEvidence);
+    expect(diff.changedPackages).toEqual([
+      {
+        path: "package.json",
+        addedScripts: [],
+        removedScripts: [],
+        changedScripts: [{ name: "lint:check", before: "eslint src", after: "prettier --write ." }],
+        addedFrameworks: [],
+        removedFrameworks: [],
+        managersChanged: false,
+      },
+    ]);
+
+    const freshness = checkFreshness({ directory: scope, evidence: oldEvidence, brief: exampleBrief, newEvidence });
+    expect(freshness.notices.some((n) => n.includes("Package scripts modified in package.json: lint:check"))).toBe(true);
+
+    const refreshed = refreshBrief({ directory: scope, oldEvidence, oldBrief: exampleBrief, newEvidence });
+    expect(refreshed.pendingReview.some((p) =>
+      p.kind === "structural" &&
+      p.claimPath === "packages[package.json].scripts" &&
+      p.message.includes("prettier --write ."))).toBe(true);
+
+    // Backward compatibility: legacy v0.4.0 evidence without packages[].scripts does not emit false changedScripts.
+    const legacyOld = structuredClone(oldEvidence);
+    for (const pkg of legacyOld.packages ?? []) delete pkg.scripts;
+    const legacyDiff = diffEvidence(legacyOld, newEvidence);
+    expect(legacyDiff.changedPackages).toEqual([]);
   });
 });

@@ -39,6 +39,7 @@ export const discoveredPackageSchema = z.object({
   workspaceRole,
   hasWorkspaces: z.boolean(),
   scriptNames: z.array(text),
+  scripts: z.record(text, z.string()).optional(),
   frameworks: z.array(text),
 });
 
@@ -176,6 +177,8 @@ const firstTaskTest = command.extend({
   resultCheck: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("jest-json"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("vitest-json"), minimumPassed: line.default(1), expectedTests }),
+    z.object({ kind: z.literal("bun-junit"), minimumPassed: line.default(1), expectedTests }),
+    z.object({ kind: z.literal("node-test"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("summary"), expected: label }),
   ]).optional(),
 });
@@ -406,6 +409,11 @@ export const packageDeltaSchema = z.object({
   path,
   addedScripts: z.array(text),
   removedScripts: z.array(text),
+  changedScripts: z.array(z.object({
+    name: text,
+    before: z.string(),
+    after: z.string(),
+  })).default([]),
   addedFrameworks: z.array(text),
   removedFrameworks: z.array(text),
   managersChanged: z.boolean(),

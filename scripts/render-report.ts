@@ -10,6 +10,12 @@ import {
 } from "./command-safety.js";
 import { entryPoint, isMainModule, openRepository, readEvidenceFile, startupFileStatus, validateCommandDirectory } from "./repository.js";
 import { briefSchema, evidenceSchema, type Brief, type Citation, type Evidence } from "./schema.js";
+import {
+  buildStructuredTestGuard,
+  shellArgument,
+  type FirstTaskTest,
+  type StructuredResultCheck,
+} from "./test-guards.js";
 
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_\[\]<>|]/g, "\\$&");
@@ -110,67 +116,9 @@ function diagramLabel(text: string): string {
   return text.replace(/["#&<>;`]/g, " ");
 }
 
-type FirstTaskTest = NonNullable<Brief["firstTask"]>["tests"][number];
-type JsonResultCheck = Exclude<NonNullable<FirstTaskTest["resultCheck"]>, { kind: "summary" }>;
-
 export interface RenderOptions {
   strict?: boolean;
   allowOutdatedEvidence?: boolean;
-}
-
-function shellArgument(value: string): string {
-  return /^[\w./:=@+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
-}
-
-function checkJsonTestResults(command: string, check: JsonResultCheck, root: string, cwd: string): string {
-  const jest = check.kind === "jest-json";
-  const runner = jest ? "Jest" : "Vitest";
-  const reporterFlag = jest ? "--json" : "--reporter=json";
-  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
-    path: relative(cwd, resolve(root, path)).split(sep).join("/"),
-    fullName,
-  }));
-  const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
-  return [
-    "(",
-    "  test_report=$(mktemp) || exit 1",
-    "  trap 'rm -f \"$test_report\"' 0",
-    `  ${command} ${reporterFlag} --outputFile="$test_report" &&`,
-    `  node --input-type=commonjs - "$test_report" ${check.minimumPassed} ${runner}${identityArgument} <<'CHECK_TEST_RESULTS'`,
-    'const [file, minimum, runner, expectedTestsJson] = process.argv.slice(2);',
-    'let result;',
-    'try {',
-    '  result = JSON.parse(require("node:fs").readFileSync(file, "utf8"));',
-    '} catch {',
-    '  console.error(`Could not read ${runner} JSON results.`);',
-    '  process.exit(1);',
-    '}',
-    'const passed = result?.numPassedTests;',
-    'if (result?.success !== true || !Number.isSafeInteger(passed) || passed < Number(minimum)) {',
-    '  console.error(`${runner} reported ${passed ?? "unknown"} passing tests. Expected at least ${minimum} and a successful run.`);',
-    '  process.exit(1);',
-    '}',
-    ...(expectedTests ? [
-      'const { resolve } = require("node:path");',
-      'const suites = Array.isArray(result.testResults) ? result.testResults : [];',
-      'const missing = JSON.parse(expectedTestsJson).filter(({ path, fullName }) =>',
-      '  !suites.some((suite) => typeof suite?.name === "string" && resolve(suite.name) === resolve(path) &&',
-      '    Array.isArray(suite.assertionResults) && suite.assertionResults.some((test) =>',
-      '      test?.status === "passed" && test.fullName === fullName',
-      '    )',
-      '  )',
-      ');',
-      'if (missing.length) {',
-      '  for (const { path, fullName } of missing) {',
-      '    console.error(`Expected test did not pass in ${path}: ${fullName}`);',
-      '  }',
-      '  process.exit(1);',
-      '}',
-    ] : []),
-    'console.log(`Verified ${passed} passing tests.`);',
-    "CHECK_TEST_RESULTS",
-    ")",
-  ].join("\n");
 }
 
 const labels = {
@@ -310,7 +258,7 @@ function buildReport(
   }
 
   function showCommand(item: StartupCommand | FirstTaskTest,
-    options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: JsonResultCheck }): {
+    options?: { startup?: { rows: string[]; blocked: boolean }; resultCheck?: StructuredResultCheck }): {
       lines: string[];
       safetyGuardLine?: string;
     } {
@@ -346,7 +294,16 @@ function buildReport(
       return { lines: [...details, blockedCommand(command), ""], safetyGuardLine };
     }
 
-    const script = resultCheck ? checkJsonTestResults(command, resultCheck, root, cwd) : command;
+    const script = resultCheck
+      ? buildStructuredTestGuard({
+          command,
+          rawCommand: (item as FirstTaskTest).command,
+          resolvedScriptBodies,
+          check: resultCheck,
+          root,
+          cwd,
+        })
+      : command;
     if (resultCheck && "id" in item && item.id) guardedTests.set(item.id, script);
     if (safetyGuardLine && "id" in item && item.id) guardedTestSafety.set(item.id, safetyGuardLine);
     const fence = "~".repeat(Math.max(3, ...Array.from(script.matchAll(/~+/g), ([run]) => run.length + 1)));

@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { checkFreshness, collectBriefClaimsAndCommands } from "./check-freshness.js";
 import { collectEvidence } from "./collect-repo.js";
 import { createDiffBaseline, fromGitPath, toGitPath } from "./diff-citations.js";
+import { mergeReportSections } from "./markdown-merge.js";
 import { renderReport, verifyFinalReport } from "./render-report.js";
 import { entryPoint, isMainModule, openRepository } from "./repository.js";
 import {
@@ -52,6 +53,8 @@ export interface RefreshBriefResult {
   newEvidence: Evidence;
   updatedBrief: Brief;
   manualEditsDetected: boolean;
+  sectionMerged: boolean;
+  mergeConflicts: string[];
   canAutoRender: boolean;
   renderedMarkdown?: string;
 }
@@ -60,22 +63,29 @@ function citationKey(claimPath: string, ref: Citation): string {
   return `${claimPath}|${ref.path}|${ref.startLine}|${ref.endLine}`;
 }
 
-function detectManualEdits(
+function inspectExistingMarkdown(
   directory: string,
   oldEvidence: Evidence,
   oldBrief: Brief,
   outputPath: string | undefined,
-): boolean {
-  if (!outputPath || !existsSync(outputPath)) return false;
+): { exists: boolean; existing?: string; baseline?: string; manualEditsDetected: boolean } {
+  if (!outputPath || !existsSync(outputPath)) {
+    return { exists: false, manualEditsDetected: false };
+  }
   const existing = readFileSync(outputPath, "utf8");
   try {
     const baseline = renderReport(directory, oldEvidence, oldBrief, outputPath, {
       allowOutdatedEvidence: true,
     });
-    return existing !== baseline;
+    return {
+      exists: true,
+      existing,
+      baseline,
+      manualEditsDetected: existing !== baseline,
+    };
   } catch {
     // If previous brief can no longer render safely against missing dirs/scripts, preserve existing Markdown by default.
-    return true;
+    return { exists: true, existing, manualEditsDetected: true };
   }
 }
 
@@ -97,6 +107,16 @@ function collectStructuralPending(freshness: FreshnessReport): PendingReviewItem
         kind: "structural",
         claimPath: `packages[${pkg.path}]`,
         message: `Package scripts changed (+[${pkg.addedScripts.join(", ")}] -[${pkg.removedScripts.join(", ")}])`,
+      });
+    }
+    if (pkg.changedScripts.length) {
+      const desc = pkg.changedScripts
+        .map((s) => `${s.name} (${JSON.stringify(s.before)} -> ${JSON.stringify(s.after)})`)
+        .join(", ");
+      pending.push({
+        kind: "structural",
+        claimPath: `packages[${pkg.path}].scripts`,
+        message: `Package script body changed: ${desc}`,
       });
     }
   }
@@ -291,7 +311,7 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
   }
   pendingReview.push(...collectStructuralPending(freshnessBefore));
 
-  const manualEditsDetected = detectManualEdits(
+  const markdownState = inspectExistingMarkdown(
     options.directory,
     options.oldEvidence,
     options.oldBrief,
@@ -302,8 +322,11 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
     freshnessAfter.summary.shiftedCitations === 0;
 
   let renderedMarkdown: string | undefined;
-  if (options.outputPath && canAutoRender && (!manualEditsDetected || options.force)) {
-    renderedMarkdown = renderReport(
+  let sectionMerged = false;
+  let mergeConflicts: string[] = [];
+
+  if (options.outputPath && canAutoRender) {
+    const candidateMarkdown = renderReport(
       options.directory,
       newEvidence,
       parsedUpdatedBrief,
@@ -315,9 +338,39 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
       newEvidence,
       parsedUpdatedBrief,
       options.outputPath,
-      renderedMarkdown,
+      candidateMarkdown,
       { strict: options.strict },
     );
+
+    if (!markdownState.manualEditsDetected || options.force) {
+      renderedMarkdown = candidateMarkdown;
+    } else if (markdownState.baseline === undefined || markdownState.existing === undefined) {
+      mergeConflicts = ["Baseline ONBOARDING.md could not be reconstructed for safe section merge."];
+    } else {
+      const merge = mergeReportSections({
+        oldMarkdown: markdownState.baseline,
+        newMarkdown: candidateMarkdown,
+        existingMarkdown: markdownState.existing,
+      });
+      if (merge.conflicts.length > 0 || !merge.mergedMarkdown) {
+        mergeConflicts = merge.conflicts;
+      } else {
+        try {
+          verifyFinalReport(
+            options.directory,
+            newEvidence,
+            parsedUpdatedBrief,
+            options.outputPath,
+            merge.mergedMarkdown,
+            { strict: options.strict },
+          );
+          renderedMarkdown = merge.mergedMarkdown;
+          sectionMerged = true;
+        } catch (error) {
+          mergeConflicts = [error instanceof Error ? error.message : String(error)];
+        }
+      }
+    }
   }
 
   return {
@@ -328,7 +381,9 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
     freshnessAfter,
     newEvidence,
     updatedBrief: parsedUpdatedBrief,
-    manualEditsDetected,
+    manualEditsDetected: markdownState.manualEditsDetected,
+    sectionMerged,
+    mergeConflicts,
     canAutoRender,
     renderedMarkdown,
   };
@@ -349,8 +404,13 @@ export function formatRefreshSummary(
     }
   }
   if (options.outputPath) {
-    if (result.renderedMarkdown) {
+    if (result.renderedMarkdown && result.sectionMerged) {
+      lines.push("", `Markdown re-render: section-merged into ${options.outputPath} (preserved manual edits).`);
+    } else if (result.renderedMarkdown) {
       lines.push("", `Markdown re-render: ready for ${options.outputPath}`);
+    } else if (result.mergeConflicts.length) {
+      lines.push("", `WARNING: Manual edits conflicted in ${options.outputPath}; skipped overwrite (pass --force to overwrite):`);
+      for (const conflict of result.mergeConflicts) lines.push(`  - ${conflict}`);
     } else if (result.manualEditsDetected) {
       lines.push("", `WARNING: Manual edits detected in ${options.outputPath}; skipped overwrite (pass --force to overwrite).`);
     } else {
@@ -450,6 +510,8 @@ if (isMainModule(import.meta.url)) {
         dryRun: cli.dryRun,
         canAutoRender: result.canAutoRender,
         manualEditsDetected: result.manualEditsDetected,
+        sectionMerged: result.sectionMerged,
+        mergeConflicts: result.mergeConflicts,
         appliedShifts: result.appliedShifts,
         updatedExpectedTests: result.updatedExpectedTests,
         pendingReview: result.pendingReview,
