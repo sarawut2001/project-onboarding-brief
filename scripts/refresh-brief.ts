@@ -33,6 +33,8 @@ export interface RefreshBriefOptions {
   strict?: boolean;
   force?: boolean;
   includeJs?: boolean;
+  includePy?: boolean;
+  includeGo?: boolean;
 }
 
 export interface RefreshBriefResult {
@@ -158,9 +160,13 @@ function collectStructuralPending(freshness: FreshnessReport): PendingReviewItem
 /** Deterministically apply byte-verified citation shifts & pure renames, and report remaining stale items. */
 export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
   const includeJs = options.includeJs ?? true;
+  const includePy = options.includePy ?? true;
+  const includeGo = options.includeGo ?? true;
   const applyShifts = options.applyShifts ?? true;
   const newEvidence = options.newEvidence ?? collectEvidence(options.directory, {
     includeJs,
+    includePy,
+    includeGo,
     baseEvidence: options.oldEvidence,
   });
 
@@ -169,6 +175,8 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
     evidence: options.oldEvidence,
     brief: options.oldBrief,
     includeJs,
+    includePy,
+    includeGo,
     newEvidence,
   });
 
@@ -243,6 +251,8 @@ export function refreshBrief(options: RefreshBriefOptions): RefreshBriefResult {
     evidence: newEvidence,
     brief: parsedUpdatedBrief,
     includeJs,
+    includePy,
+    includeGo,
     newEvidence,
   });
 
@@ -433,6 +443,8 @@ function parseRefreshCli(args: string[]) {
   let force = false;
   let json = false;
   let includeJs = true;
+  let includePy = true;
+  let includeGo = true;
   let applyShifts = true;
   let outputPath: string | undefined;
   const positional: string[] = [];
@@ -446,6 +458,8 @@ function parseRefreshCli(args: string[]) {
     else if (arg === "--force") force = true;
     else if (arg === "--json") json = true;
     else if (arg === "--no-js") includeJs = false;
+    else if (arg === "--no-py") includePy = false;
+    else if (arg === "--no-go") includeGo = false;
     else if (arg === "--output") {
       const next = args[++i];
       if (!next) throw new Error("Missing path after --output");
@@ -459,7 +473,7 @@ function parseRefreshCli(args: string[]) {
 
   const [directory, oldEvidencePath, oldBriefPath, newEvidencePath, newBriefPath, extra] = positional;
   if (!directory || !oldEvidencePath || !oldBriefPath || !newEvidencePath || !newBriefPath || extra) {
-    throw new Error("Usage: npm run refresh -- <repo> <old-evidence.json> <old-brief.json> <new-evidence.json> <new-brief.json> [--output <ONBOARDING.md>] [--apply-shifts] [--dry-run] [--strict] [--force] [--json] [--no-js]");
+    throw new Error("Usage: npm run refresh -- <repo> <old-evidence.json> <old-brief.json> <new-evidence.json> <new-brief.json> [--output <ONBOARDING.md>] [--apply-shifts] [--dry-run] [--strict] [--force] [--json] [--no-js] [--no-py] [--no-go]");
   }
   return {
     directory,
@@ -474,6 +488,8 @@ function parseRefreshCli(args: string[]) {
     force,
     json,
     includeJs,
+    includePy,
+    includeGo,
   };
 }
 
@@ -492,6 +508,8 @@ if (isMainModule(import.meta.url)) {
       strict: cli.strict,
       force: cli.force,
       includeJs: cli.includeJs,
+      includePy: cli.includePy,
+      includeGo: cli.includeGo,
     });
 
     if (!cli.dryRun) {

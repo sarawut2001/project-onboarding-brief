@@ -76,4 +76,9 @@ python3 benchmarks/run_market.py \
   --output out/benchmark-v024-candidate --jobs 6
 ```
 
-See the [v0.4.0 living documentation, diff, and incremental results](freshness-v040-results.md), the [v0.3.0 discovery, HTTP boundary, and safety verification results](discovery-v030-results.md), the [24-run comparison and evaluation notes](market-v024-results.md), and the [v0.2.5 integrity verification results](integrity-v025-results.md).
+## v0.5.0 two-stage "Time to First Diff" benchmark
+
+- [v0.5.0 E2E protocol](task-v050.md): Blinded two-stage benchmark (Stage 1 static onboarding guide authoring -> Stage 2 fresh developer first-task implementation using `ONBOARDING.md` only) across `nest` (`NestJS` + `Vitest`) and `go-orders` (`Go 1.23` `net/http` + `go test -json`).
+- [run_e2e.py](run_e2e.py): Isolates Stage 1 and Stage 2 checkouts, times event streams (`seconds_to_first_edit`, `commands_before_first_edit`), checks contamination, and runs external held-out regression tests after Stage 2 exits.
+
+See the [v0.5.0 polyglot, Docker guard, and Time-to-First-Diff results](eval-v050-results.md), the [v0.4.0 living documentation, diff, and incremental results](freshness-v040-results.md), the [v0.3.0 discovery, HTTP boundary, and safety verification results](discovery-v030-results.md), the [24-run comparison and evaluation notes](market-v024-results.md), and the [v0.2.5 integrity verification results](integrity-v025-results.md).

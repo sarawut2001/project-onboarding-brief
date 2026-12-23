@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { classifyRepoFile, collectEvidence } from "./collect-repo.js";
+import { classifyRepoFile, collectEvidence, type ClassifyOptions } from "./collect-repo.js";
 import {
   assertDeclaredScript,
   declaredScriptCalls,
@@ -117,7 +117,7 @@ function checkBriefCommands(
   root: string,
   gitRoot: string,
   baseline: DiffBaseline,
-  includeJs: boolean,
+  classifyOptions: ClassifyOptions,
 ): CommandDrift[] {
   const results: CommandDrift[] = [];
   const strict = brief.formatVersion === 3;
@@ -184,8 +184,9 @@ function checkBriefCommands(
               ? `Expected test file ${expected.path} moved to ${renamedTo}; update expectedTests`
               : `Expected test file is missing or unreadable: ${expected.path}`,
           );
-        } else if (includeJs === false && classifyRepoFile(expected.path, false) === undefined) {
-          reasons.push(`Expected test file ${expected.path} is excluded under --no-js`);
+        } else if (classifyRepoFile(expected.path, classifyOptions) === undefined &&
+            classifyRepoFile(expected.path, true) !== undefined) {
+          reasons.push(`Expected test file ${expected.path} is excluded by active collector language filters`);
         }
       }
     }
@@ -206,7 +207,7 @@ function computeStructuralDrift(
   evidence: Evidence,
   currentPaths: string[],
   baseline: DiffBaseline,
-  includeJs: boolean,
+  classifyOptions: ClassifyOptions,
 ): StructuralDrift {
   const oldFiles = new Map(evidence.files.map((file) => [file.path, file]));
   const skippedPaths = new Set(evidence.skipped.map((item) => item.path));
@@ -231,7 +232,7 @@ function computeStructuralDrift(
   const addedFiles: string[] = [];
   const modifiedFiles: string[] = [];
   for (const filePath of currentPaths) {
-    const kind = classifyRepoFile(filePath, includeJs);
+    const kind = classifyRepoFile(filePath, classifyOptions);
     if (!kind) continue;
     const oldFile = oldFiles.get(filePath);
     if (!oldFile) {
@@ -251,7 +252,7 @@ function computeStructuralDrift(
     }
   }
 
-  const newTestFiles = addedFiles.filter((filePath) => classifyRepoFile(filePath, includeJs) === "test");
+  const newTestFiles = addedFiles.filter((filePath) => classifyRepoFile(filePath, classifyOptions) === "test");
   const touched = [
     ...addedFiles,
     ...removedFiles,
@@ -259,8 +260,8 @@ function computeStructuralDrift(
     ...renamedFiles.map((item) => item.to),
   ];
   const uniqueSorted = (items: string[]) => [...new Set(items)].sort();
-  const changedManifests = uniqueSorted(touched.filter((p) => classifyRepoFile(p, includeJs) === "manifest"));
-  const changedConfigs = uniqueSorted(touched.filter((p) => classifyRepoFile(p, includeJs) === "config"));
+  const changedManifests = uniqueSorted(touched.filter((p) => classifyRepoFile(p, classifyOptions) === "manifest"));
+  const changedConfigs = uniqueSorted(touched.filter((p) => classifyRepoFile(p, classifyOptions) === "config"));
 
   return {
     addedFiles: addedFiles.sort(),
@@ -365,9 +366,14 @@ export function checkFreshness(input: {
   brief: Brief;
   markdownPath?: string;
   includeJs?: boolean;
+  includePy?: boolean;
+  includeGo?: boolean;
   newEvidence?: Evidence;
 }): FreshnessReport {
   const includeJs = input.includeJs ?? true;
+  const includePy = input.includePy ?? true;
+  const includeGo = input.includeGo ?? true;
+  const classifyOptions: ClassifyOptions = { includeJs, includePy, includeGo };
   const { root, gitRoot, snapshot: currentSnapshot, paths: currentPaths } = openRepository(input.directory);
   const files = new Map(input.evidence.files.map((file) => [file.path, file]));
   const baseline = createDiffBaseline(root, gitRoot, input.evidence.snapshot.scope, input.evidence.snapshot);
@@ -388,10 +394,12 @@ export function checkFreshness(input: {
     }
   }
 
-  const commandResults = checkBriefCommands(commands, input.brief, root, gitRoot, baseline, includeJs);
-  const structuralDrift = computeStructuralDrift(input.evidence, currentPaths, baseline, includeJs);
+  const commandResults = checkBriefCommands(commands, input.brief, root, gitRoot, baseline, classifyOptions);
+  const structuralDrift = computeStructuralDrift(input.evidence, currentPaths, baseline, classifyOptions);
   const latestEvidence = input.newEvidence ?? collectEvidence(input.directory, {
     includeJs,
+    includePy,
+    includeGo,
     baseEvidence: input.evidence,
   });
   const evidenceDiff = diffEvidence(input.evidence, latestEvidence);
@@ -698,11 +706,23 @@ function parseFreshnessCli(args: string[]) {
   const failOnStale = args.includes("--fail-on-stale");
   const markdownMode = args.includes("--markdown");
   const noJs = args.includes("--no-js");
-  const positional = args.filter((arg) => !["--json", "--fail-on-stale", "--markdown", "--no-js"].includes(arg));
+  const noPy = args.includes("--no-py");
+  const noGo = args.includes("--no-go");
+  const positional = args.filter(
+    (arg) => !["--json", "--fail-on-stale", "--markdown", "--no-js", "--no-py", "--no-go"].includes(arg),
+  );
   if (positional.some((arg) => arg.startsWith("--"))) {
-    throw new Error("Usage: npm run freshness -- <repo> <evidence.json> <brief.json> [<output.md>] [--json] [--fail-on-stale] | --markdown <repo> <ONBOARDING.md>");
+    throw new Error("Usage: npm run freshness -- <repo> <evidence.json> <brief.json> [<output.md>] [--json] [--fail-on-stale] [--no-js] [--no-py] [--no-go] | --markdown <repo> <ONBOARDING.md>");
   }
-  return { json, failOnStale, markdownMode, includeJs: !noJs, positional };
+  return {
+    json,
+    failOnStale,
+    markdownMode,
+    includeJs: !noJs,
+    includePy: !noPy,
+    includeGo: !noGo,
+    positional,
+  };
 }
 
 if (isMainModule(import.meta.url)) {
@@ -722,7 +742,15 @@ if (isMainModule(import.meta.url)) {
       }
       const evidence = evidenceSchema.parse(JSON.parse(readFileSync(evidencePath, "utf8")));
       const brief = briefSchema.parse(JSON.parse(readFileSync(briefPath, "utf8")));
-      report = checkFreshness({ directory, evidence, brief, markdownPath, includeJs: parsed.includeJs });
+      report = checkFreshness({
+        directory,
+        evidence,
+        brief,
+        markdownPath,
+        includeJs: parsed.includeJs,
+        includePy: parsed.includePy,
+        includeGo: parsed.includeGo,
+      });
     }
 
     console.log(parsed.json ? JSON.stringify(report, null, 2) : formatFreshnessSummary(report));

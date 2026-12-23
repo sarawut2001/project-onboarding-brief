@@ -136,7 +136,7 @@ function normalizeUrlPart(value: string): string {
   return value.replace(/^\/+|\/+$/g, "");
 }
 
-function joinEndpointPath(...parts: Array<string | null | undefined>): string {
+export function joinEndpointPath(...parts: Array<string | null | undefined>): string {
   const clean: string[] = [];
   for (const part of parts) {
     if (!part) continue;
@@ -192,7 +192,7 @@ function objectPropertyString(obj: ObjectLiteralExpression, name: string): strin
   return expressionText(objectPropertyExpression(obj, name));
 }
 
-function nearestPackageDir(filePath: string, packageDirs: string[]): string {
+export function nearestPackageDir(filePath: string, packageDirs: string[]): string {
   let best = ".";
   for (const dir of packageDirs) {
     if (dir === ".") continue;

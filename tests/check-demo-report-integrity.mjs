@@ -313,6 +313,146 @@ try {
   assert.deepEqual(scriptFreshJson.evidenceDiff.changedPackages[0].changedScripts, [
     { name: "test", before: "node --test", after: "node --test src/calc.test.mjs" },
   ]);
+
+  // Cross-ecosystem strict guard CLI verification (pytest-junit + go-test-json via executable shims).
+  const polyRepo = join(workspace, "poly-repo");
+  const shimBin = join(workspace, "shim-bin");
+  execFileSync("mkdir", ["-p", join(polyRepo, "api/tests"), join(polyRepo, "go_svc/orders"), shimBin]);
+  writeFileSync(join(polyRepo, "api/pyproject.toml"), '[project]\nname = "poly-api"\ndependencies = ["pytest"]\n');
+  writeFileSync(join(polyRepo, "api/tests/test_orders.py"), "def test_ok():\n    assert True\n");
+  writeFileSync(join(polyRepo, "go_svc/go.mod"), "module example.com/poly\n\ngo 1.23\n");
+  writeFileSync(join(polyRepo, "go_svc/orders/orders_test.go"), "package orders\nfunc TestOrder() {}\n");
+  const polyGit = (...args) => execFileSync("git", ["-C", polyRepo, ...args], { stdio: "pipe" });
+  polyGit("init", "-b", "main");
+  polyGit("add", ".");
+  polyGit("-c", "user.name=CI", "-c", "user.email=ci@example.test",
+    "-c", "commit.gpgsign=false", "commit", "-m", "Poly fixture");
+
+  const polyEv = join(workspace, "poly-ev.json");
+  const polyBriefPath = join(workspace, "poly-brief.json");
+  const polyMd = join(workspace, "POLY_ONBOARDING.md");
+  execFileSync(process.execPath, [collector, polyRepo, polyEv], { cwd: root, stdio: "pipe" });
+
+  const pb = structuredClone(brief);
+  pb.title = "Polyglot Py+Go Guard Fixture";
+  pb.overview = { text: "Polyglot Python + Go fixture.", status: "observed", evidence: [{ path: "api/pyproject.toml", startLine: 1, endLine: 2 }] };
+  pb.stack = [
+    { text: "Python API uses pytest.", status: "observed", evidence: [{ path: "api/pyproject.toml", startLine: 1, endLine: 2 }] },
+    { text: "Go module defines orders package.", status: "observed", evidence: [{ path: "go_svc/go.mod", startLine: 1, endLine: 3 }] },
+  ];
+  pb.localSetup = {
+    prerequisites: [],
+    steps: [{
+      text: "Check alembic status",
+      status: "observed",
+      evidence: [{ path: "api/pyproject.toml", startLine: 1, endLine: 2 }],
+      cwd: ".",
+      command: "cat api/pyproject.toml",
+      riskLevel: "safe",
+      sideEffects: ["none"],
+    }],
+    blockers: [],
+  };
+  pb.firstTask = {
+    title: "Verify Python and Go structured guards",
+    goal: "Run pytest-junit and go-test-json guards",
+    files: [
+      { text: "Open pytest file", status: "observed", evidence: [{ path: "api/tests/test_orders.py", startLine: 1, endLine: 2 }] },
+      { text: "Open Go test file", status: "observed", evidence: [{ path: "go_svc/orders/orders_test.go", startLine: 1, endLine: 2 }] },
+    ],
+    criteria: [
+      {
+        text: "Pytest case passes under junit guard.",
+        status: "observed",
+        evidence: [{ path: "api/tests/test_orders.py", startLine: 1, endLine: 2 }],
+        verification: { kind: "tests", ids: ["py_check"] },
+      },
+      {
+        text: "Go test passes under go-test-json guard.",
+        status: "observed",
+        evidence: [{ path: "go_svc/orders/orders_test.go", startLine: 1, endLine: 2 }],
+        verification: { kind: "tests", ids: ["go_check"] },
+      },
+    ],
+    tests: [
+      {
+        id: "py_check",
+        text: "Run pytest with junitxml guard",
+        status: "observed",
+        evidence: [{ path: "api/tests/test_orders.py", startLine: 1, endLine: 2 }],
+        cwd: "api",
+        command: "pytest",
+        riskLevel: "safe",
+        sideEffects: ["none"],
+        resultCheck: {
+          kind: "pytest-junit",
+          minimumPassed: 1,
+          expectedTests: [{ path: "api/tests/test_orders.py", fullName: "test_ok" }],
+        },
+      },
+      {
+        id: "go_check",
+        text: "Run go test -json guard",
+        status: "observed",
+        evidence: [{ path: "go_svc/orders/orders_test.go", startLine: 1, endLine: 2 }],
+        cwd: "go_svc",
+        command: "go test ./orders",
+        riskLevel: "safe",
+        sideEffects: ["none"],
+        resultCheck: {
+          kind: "go-test-json",
+          minimumPassed: 1,
+          expectedTests: [{ path: "go_svc/orders/orders_test.go", fullName: "TestOrder" }],
+        },
+      },
+    ],
+    blockers: [],
+  };
+  pb.components = [{ id: "svc", name: "Services", text: "Python & Go services", status: "observed", evidence: [{ path: "go_svc/go.mod", startLine: 1, endLine: 3 }] }];
+  pb.connections = [];
+  pb.flow = { name: "Test flow", steps: [{ from: "svc", to: "svc", text: "Runs checks", status: "observed", evidence: [{ path: "go_svc/go.mod", startLine: 1, endLine: 3 }] }] };
+  pb.rules = [];
+  pb.features = [];
+  pb.firstReads = [];
+  pb.openQuestions = [];
+  writeFileSync(polyBriefPath, JSON.stringify(pb));
+  runTool(renderer, [polyRepo, polyEv, polyBriefPath, polyMd, "--strict"], 0, /Wrote onboarding report/, "Polyglot pytest+go strict brief renders");
+  runTool(renderer, [polyRepo, polyEv, polyBriefPath, polyMd, "--check", "--strict"], 0, /Verified/, "Polyglot pytest+go strict check passes");
+
+  writeFileSync(join(shimBin, "pytest"), [
+    "#!/usr/bin/env sh",
+    "out=''",
+    "for arg in \"$@\"; do",
+    "  case \"$arg\" in",
+    "    --junitxml=*) out=\"${arg#--junitxml=}\" ;;",
+    "  esac",
+    "done",
+    "if [ -z \"$out\" ]; then echo 'missing --junitxml' >&2; exit 2; fi",
+    "printf '%s\\n' '<?xml version=\"1.0\"?><testsuites><testsuite name=\"pytest\" errors=\"0\" failures=\"0\" tests=\"1\"><testcase classname=\"tests.test_orders\" name=\"test_ok\"/></testsuite></testsuites>' > \"$out\"",
+  ].join("\n") + "\n", { mode: 0o755 });
+
+  writeFileSync(join(shimBin, "go"), [
+    "#!/usr/bin/env sh",
+    "has_json=0",
+    "for arg in \"$@\"; do",
+    "  if [ \"$arg\" = \"-json\" ]; then has_json=1; fi",
+    "done",
+    "if [ \"$has_json\" -ne 1 ]; then echo 'missing -json' >&2; exit 2; fi",
+    "printf '%s\\n' '{\"Action\":\"run\",\"Package\":\"example.com/poly/orders\",\"Test\":\"TestOrder\"}' '{\"Action\":\"pass\",\"Package\":\"example.com/poly/orders\",\"Test\":\"TestOrder\"}' '{\"Action\":\"pass\",\"Package\":\"example.com/poly/orders\"}'",
+  ].join("\n") + "\n", { mode: 0o755 });
+
+  const polyGuards = [...readFileSync(polyMd, "utf8").matchAll(/^~~~sh\n(\([\s\S]*?^CHECK_TEST_RESULTS\n\))\n~~~$/gm)].map((m) => m[1]);
+  assert.equal(polyGuards.length, 2, "Polyglot guide must contain pytest-junit and go-test-json guards");
+  const shimEnv = { ...process.env, PATH: `${shimBin}:${process.env.PATH}` };
+  const pyGuardRun = spawnSync("sh", ["-c", polyGuards[0]], { cwd: join(polyRepo, "api"), env: shimEnv, encoding: "utf8" });
+  assert.equal(pyGuardRun.status, 0, pyGuardRun.stderr);
+  assert.match(pyGuardRun.stdout, /Verified 1 passing tests\./);
+  console.log("Pytest JUnit shell guard passed: exit 0");
+
+  const goGuardRun = spawnSync("sh", ["-c", polyGuards[1]], { cwd: join(polyRepo, "go_svc"), env: shimEnv, encoding: "utf8" });
+  assert.equal(goGuardRun.status, 0, goGuardRun.stderr);
+  assert.match(goGuardRun.stdout, /Verified 1 passing tests\./);
+  console.log("Go test JSON shell guard passed: exit 0");
 } finally {
   rmSync(workspace, { recursive: true, force: true });
 }

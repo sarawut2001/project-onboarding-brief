@@ -66,11 +66,25 @@ const SAFETY_RULES: readonly SafetyPatternRule[] = [
     reason: "destructive SQL statement",
   },
   {
+    pattern: /(?:^|[;&|\s])(?:python\d*(?:\.\d+)?|(?:uv|poetry|pipenv)\s+run(?:\s+python\d*)?)\s+(?:\S+\/)?manage\.py\s+flush(?=$|[;&|\s])|\balembic\s+downgrade\b|\bflask\s+db\s+downgrade\b|\bgoose\b[^;&|\n]*\s+(?:reset|down(?:-to)?)(?=$|[;&|\s])|\bmigrate\b[^;&|\n]*\s+(?:drop|down|force)(?=$|[;&|\s])/i,
+    riskLevel: "destructive",
+    sideEffect: "resets-data",
+    strictRequired: true,
+    reason: "resets or downgrades database state (Python/Go migration tool)",
+  },
+  {
     pattern: /\b(?:db|database)[:_-](?:setup|push|migrate|seed)\b|\bprisma\s+(?:migrate(?:\s+(?:deploy|dev))?|db\s+(?:push|seed))\b|\bdrizzle-kit\s+(?:push|migrate)\b|(?:^|[;&|\s])(?:npm|bun|pnpm|yarn)\s+(?:run\s+)?(?:migrate|seed)(?=$|[;&|\s])/i,
     riskLevel: "caution",
     sideEffect: "db-mutation",
     strictRequired: true,
     reason: "mutates or seeds database schema/data",
+  },
+  {
+    pattern: /\balembic\s+(?:upgrade|stamp)\b|\bflask\s+db\s+upgrade\b|(?:^|[;&|\s])(?:python\d*(?:\.\d+)?|(?:uv|poetry|pipenv)\s+run(?:\s+python\d*)?)\s+(?:\S+\/)?manage\.py\s+migrate(?=$|[;&|\s])|\bgoose\b[^;&|\n]*\s+up(?:-by-one|-to)?(?=$|[;&|\s])|\bmigrate\b[^;&|\n]*\s+up(?=$|[;&|\s])/i,
+    riskLevel: "caution",
+    sideEffect: "db-mutation",
+    strictRequired: true,
+    reason: "applies Python/Go database migrations",
   },
   {
     pattern: /\b(?:nest|vercel|fly|wrangler|firebase|serverless|sls)\s+deploy\b|\bnpm\s+publish\b|\bgit\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b|(?:^|[;&|\s])(?:npm|bun|pnpm|yarn)\s+(?:run\s+)?deploy(?=$|[;&|\s])/i,
@@ -80,14 +94,14 @@ const SAFETY_RULES: readonly SafetyPatternRule[] = [
     reason: "triggers deployment, publish, or force-push",
   },
   {
-    pattern: /(?:^|\s)(?:--write|--fix)(?=$|[;&|\s])|\bformat:write\b/i,
+    pattern: /(?:^|\s)(?:--write|--fix)(?=$|[;&|\s])|\bformat:write\b|\bgo\s+clean\b[^;&|\n]*\s-(?:modcache|cache|testcache)(?=$|[;&|\s])/i,
     riskLevel: "caution",
     sideEffect: "writes-files",
     strictRequired: true,
-    reason: "rewrites workspace files in place",
+    reason: "rewrites workspace files or clears build/module cache",
   },
   {
-    pattern: /(?:^|[;&|\s])(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add)(?=$|[;&|\s])/i,
+    pattern: /(?:^|[;&|\s])(?:npm|pnpm|yarn|bun)\s+(?:ci|install|i|add)(?=$|[;&|\s])|(?:^|[;&|\s])(?:pip\d*\s+install|uv\s+(?:sync|pip\s+install|add)|poetry\s+(?:install|add)|pipenv\s+install|go\s+(?:mod\s+download|install|get))(?=$|[;&|\s])/i,
     riskLevel: "caution",
     sideEffect: "installs-deps",
     strictRequired: false,

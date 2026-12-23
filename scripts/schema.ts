@@ -21,7 +21,7 @@ export const snapshotSchema = z.object({
   dirty: z.boolean(),
 });
 
-export const packageManagerName = z.enum(["npm", "pnpm", "yarn", "bun"]);
+export const packageManagerName = z.enum(["npm", "pnpm", "yarn", "bun", "pip", "uv", "poetry", "pipenv", "go"]);
 export const workspaceRole = z.enum([
   "single-package",
   "workspace-root",
@@ -41,6 +41,7 @@ export const discoveredPackageSchema = z.object({
   scriptNames: z.array(text),
   scripts: z.record(text, z.string()).optional(),
   frameworks: z.array(text),
+  ecosystem: z.enum(["node", "python", "go"]).optional(),
 });
 
 export const proxyBoundarySchema = z.object({
@@ -52,7 +53,21 @@ export const proxyBoundarySchema = z.object({
 
 export const appPrefixSchema = z.object({
   source: citation,
-  framework: z.enum(["nestjs", "elysia", "express", "fastify", "hono"]),
+  framework: z.enum([
+    "nestjs",
+    "elysia",
+    "express",
+    "fastify",
+    "hono",
+    "fastapi",
+    "flask",
+    "django",
+    "net-http",
+    "gin",
+    "echo",
+    "fiber",
+    "chi",
+  ]),
   directory: z.union([z.literal("."), path]),
   globalPrefix: text.nullable(),
   versionType: z.enum(["URI", "HEADER", "MEDIA_TYPE", "CUSTOM"]).nullable(),
@@ -61,7 +76,22 @@ export const appPrefixSchema = z.object({
 
 export const routeBoundarySchema = z.object({
   source: citation,
-  framework: z.enum(["nestjs", "elysia", "express", "fastify", "hono", "next-app-router"]),
+  framework: z.enum([
+    "nestjs",
+    "elysia",
+    "express",
+    "fastify",
+    "hono",
+    "next-app-router",
+    "fastapi",
+    "flask",
+    "django",
+    "net-http",
+    "gin",
+    "echo",
+    "fiber",
+    "chi",
+  ]),
   method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "ALL"]),
   localPath: text,
   mountPrefix: text.nullable(),
@@ -179,6 +209,8 @@ const firstTaskTest = command.extend({
     z.object({ kind: z.literal("vitest-json"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("bun-junit"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("node-test"), minimumPassed: line.default(1), expectedTests }),
+    z.object({ kind: z.literal("pytest-junit"), minimumPassed: line.default(1), expectedTests }),
+    z.object({ kind: z.literal("go-test-json"), minimumPassed: line.default(1), expectedTests }),
     z.object({ kind: z.literal("summary"), expected: label }),
   ]).optional(),
 });

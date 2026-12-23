@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkFreshness, checkMarkdownFreshness } from "../scripts/check-freshness.js";
 import { collectEvidence } from "../scripts/collect-repo.js";
+import { inspectCommandSafety, validateCommandSafetyDeclaration } from "../scripts/command-safety.js";
 import { diffEvidence } from "../scripts/diff-evidence.js";
 import { refreshBrief } from "../scripts/refresh-brief.js";
 import { renderReport, verifyFinalReport } from "../scripts/render-report.js";
@@ -2082,5 +2083,1678 @@ import "package-without-local-source";`);
     for (const pkg of legacyOld.packages ?? []) delete pkg.scripts;
     const legacyDiff = diffEvidence(legacyOld, newEvidence);
     expect(legacyDiff.changedPackages).toEqual([]);
+  });
+
+  it("discovers Python manifests, lockfiles, exclusions, test conventions, and --no-py", () => {
+    const root = mkdtempSync(join(tmpdir(), "py-discovery-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    write(".venv/lib/site.py", "def ignored(): pass\n");
+    write("venv/lib/site.py", "def ignored(): pass\n");
+    write("__pycache__/app.pyc", "binary\n");
+    write(".pytest_cache/README.md", "cache\n");
+    write(".mypy_cache/state.json", "{}\n");
+    write(".ruff_cache/0.5.0/state", "{}\n");
+    write(".tox/py312/keep.py", "pass\n");
+    write("vendor/third_party.py", "pass\n");
+
+    write("pyproject.toml", [
+      "[tool.uv.workspace]",
+      'members = ["services/*"]',
+      "",
+      "[dependency-groups]",
+      'dev = ["pytest>=8.3"]',
+    ].join("\n"));
+    write("uv.lock", "version = 1\n");
+
+    write("services/api/pyproject.toml", [
+      "[project]",
+      'name = "api-svc"',
+      'dependencies = ["fastapi>=0.115.0", "pydantic>=2.0", "SQLAlchemy>=2.0"]',
+      "",
+      "[project.optional-dependencies]",
+      'db = ["alembic>=1.13"]',
+      "",
+      "[project.scripts]",
+      'serve = "uvicorn api.main:app"',
+    ].join("\n"));
+    write("services/api/pytest.ini", "[pytest]\ntestpaths = tests\n");
+    write("services/api/ruff.toml", "line-length = 100\n");
+    write("services/api/alembic.ini", "[alembic]\nscript_location = migrations\n");
+    write("services/api/setup.py", "from setuptools import setup\nsetup()\n");
+    write("services/api/conftest.py", "import pytest\n");
+    write("services/api/tests/__init__.py", "");
+    write("services/api/tests/helper.py", "def make_client():\n    return None\n");
+    write("services/api/test_routes.py", "def test_health():\n    assert True\n");
+    write("services/api/routes_test.py", "def test_other():\n    assert True\n");
+    write("services/api/tests.py", "def test_standalone():\n    assert True\n");
+    write("services/api/app.py", "def run():\n    return True\n");
+    write("services/api/types.pyi", "def run() -> bool: ...\n");
+
+    write("workers/etl/requirements.txt", [
+      "# core dependencies",
+      "-e .",
+      "celery==5.4.0 ; python_version >= '3.10'",
+      "djangorestframework>=3.15",
+    ].join("\n"));
+    write("workers/etl/requirements-dev.txt", "pytest==8.3.0\n");
+
+    write("apps/legacy/Pipfile", [
+      "[packages]",
+      'flask = "*"',
+      "",
+      "[dev-packages]",
+      'pytest = "*"',
+      "",
+      "[scripts]",
+      'start = "flask run"',
+    ].join("\n"));
+    write("apps/legacy/Pipfile.lock", "{}\n");
+
+    write("tools/poetry_pkg/pyproject.toml", [
+      "[tool.poetry]",
+      'name = "poetry-pkg"',
+      "",
+      "[tool.poetry.dependencies]",
+      'python = "^3.11"',
+      'starlette = "^0.40"',
+      "",
+      "[tool.poetry.group.dev.dependencies]",
+      'pytest = "^8.0"',
+      "",
+      "[tool.poetry.scripts]",
+      'check = "pytest"',
+    ].join("\n"));
+    write("tools/poetry_pkg/poetry.lock", "[[package]]\n");
+
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "py init");
+
+    const ev = collectEvidence(root);
+    const fileKinds = new Map(ev.files.map((f) => [f.path, f.kind]));
+
+    expect(ev.files.some((f) =>
+      /(?:^|\/)(?:\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|vendor)\//.test(f.path),
+    )).toBe(false);
+
+    expect(fileKinds.get("pyproject.toml")).toBe("manifest");
+    expect(fileKinds.get("uv.lock")).toBe("manifest");
+    expect(fileKinds.get("workers/etl/requirements.txt")).toBe("manifest");
+    expect(fileKinds.get("workers/etl/requirements-dev.txt")).toBe("manifest");
+    expect(fileKinds.get("apps/legacy/Pipfile")).toBe("manifest");
+    expect(fileKinds.get("apps/legacy/Pipfile.lock")).toBe("manifest");
+    expect(fileKinds.get("services/api/pytest.ini")).toBe("config");
+    expect(fileKinds.get("services/api/ruff.toml")).toBe("config");
+    expect(fileKinds.get("services/api/alembic.ini")).toBe("config");
+    expect(fileKinds.get("services/api/setup.py")).toBe("config");
+    expect(fileKinds.get("services/api/conftest.py")).toBe("config");
+    expect(fileKinds.get("services/api/tests/__init__.py")).toBe("source");
+    expect(fileKinds.get("services/api/types.pyi")).toBe("source");
+    expect(fileKinds.get("services/api/app.py")).toBe("source");
+    expect(fileKinds.get("services/api/tests/helper.py")).toBe("test");
+    expect(fileKinds.get("services/api/test_routes.py")).toBe("test");
+    expect(fileKinds.get("services/api/routes_test.py")).toBe("test");
+    expect(fileKinds.get("services/api/tests.py")).toBe("test");
+
+    expect(ev.packageManagers).toEqual(["pip", "pipenv", "poetry", "uv"]);
+    expect(ev.packages).toEqual([
+      {
+        path: "apps/legacy/Pipfile",
+        directory: "apps/legacy",
+        name: null,
+        packageManagerField: null,
+        detectedManagers: ["pipenv"],
+        lockfiles: ["apps/legacy/Pipfile.lock"],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: ["start"],
+        scripts: { start: "flask run" },
+        frameworks: ["flask", "pytest"],
+        ecosystem: "python",
+      },
+      {
+        path: "pyproject.toml",
+        directory: ".",
+        name: null,
+        packageManagerField: null,
+        detectedManagers: ["uv"],
+        lockfiles: ["uv.lock"],
+        workspaceRole: "workspace-root",
+        hasWorkspaces: true,
+        scriptNames: [],
+        scripts: {},
+        frameworks: ["pytest"],
+        ecosystem: "python",
+      },
+      {
+        path: "services/api/pyproject.toml",
+        directory: "services/api",
+        name: "api-svc",
+        packageManagerField: null,
+        detectedManagers: ["uv"],
+        lockfiles: [],
+        workspaceRole: "workspace-member",
+        hasWorkspaces: false,
+        scriptNames: ["serve"],
+        scripts: { serve: "uvicorn api.main:app" },
+        frameworks: ["alembic", "fastapi", "pydantic", "sqlalchemy"],
+        ecosystem: "python",
+      },
+      {
+        path: "tools/poetry_pkg/pyproject.toml",
+        directory: "tools/poetry_pkg",
+        name: "poetry-pkg",
+        packageManagerField: null,
+        detectedManagers: ["poetry"],
+        lockfiles: ["tools/poetry_pkg/poetry.lock"],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: ["check"],
+        scripts: { check: "pytest" },
+        frameworks: ["pytest", "starlette"],
+        ecosystem: "python",
+      },
+      {
+        path: "workers/etl/requirements.txt",
+        directory: "workers/etl",
+        name: null,
+        packageManagerField: null,
+        detectedManagers: ["pip"],
+        lockfiles: [],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: [],
+        scripts: {},
+        frameworks: ["celery", "django", "pytest"],
+        ecosystem: "python",
+      },
+    ]);
+
+    const noPy = collectEvidence(root, { includePy: false });
+    expect(noPy.files.some((f) => (f.kind === "source" || f.kind === "test") && /\.(?:py|pyi)$/i.test(f.path))).toBe(false);
+    expect(noPy.files.some((f) => f.path === "services/api/conftest.py")).toBe(false);
+    expect(noPy.files.find((f) => f.path === "services/api/setup.py")?.kind).toBe("config");
+
+    // Mutate member pyproject scripts + deps and verify incremental equivalence + diffEvidence.
+    write("services/api/pyproject.toml", [
+      "[project]",
+      'name = "api-svc"',
+      'dependencies = ["fastapi>=0.115.0", "pydantic>=2.0", "SQLAlchemy>=2.0", "celery>=5.4"]',
+      "",
+      "[project.optional-dependencies]",
+      'db = ["alembic>=1.13"]',
+      "",
+      "[project.scripts]",
+      'serve = "uvicorn api.main:app --reload"',
+    ].join("\n"));
+
+    const updated = collectEvidence(root, { baseEvidence: ev });
+    expect(updated).toEqual(collectEvidence(root));
+    const diff = diffEvidence(ev, updated);
+    expect(diff.changedPackages).toEqual([
+      {
+        path: "services/api/pyproject.toml",
+        addedScripts: [],
+        removedScripts: [],
+        changedScripts: [{
+          name: "serve",
+          before: "uvicorn api.main:app",
+          after: "uvicorn api.main:app --reload",
+        }],
+        addedFrameworks: ["celery"],
+        removedFrameworks: [],
+        managersChanged: false,
+      },
+    ]);
+  });
+
+  it("extracts Python imports, declarations, FastAPI/Flask/Django routes, polyglot boundaries, incremental parity, and freshness", () => {
+    const root = mkdtempSync(join(tmpdir(), "py-extract-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+
+    // Polyglot frontend (Next.js)
+    write("apps/web/package.json", JSON.stringify({
+      name: "web",
+      dependencies: { next: "15.0.0", react: "19.0.0" },
+    }, null, 2));
+    write("apps/web/next.config.ts", [
+      "const nextConfig = {",
+      "  async rewrites() {",
+      '    return [{ source: "/api/:path*", destination: "http://localhost:8000/v1/api/:path*" }];',
+      "  },",
+      "};",
+      "export default nextConfig;",
+    ].join("\n"));
+    write("apps/web/app/health/route.ts", "export async function GET() { return Response.json({ ok: true }); }\n");
+
+    // Python FastAPI backend using src/ layout
+    write("apps/api/pyproject.toml", [
+      "[project]",
+      'name = "py-api"',
+      'dependencies = ["fastapi>=0.115"]',
+      "",
+      "[tool.setuptools.packages.find]",
+      'where = ["src"]',
+    ].join("\n"));
+    write("apps/api/src/core/__init__.py", "");
+    write("apps/api/src/core/typing_only.py", "Alias = dict[str, str]\n");
+    write("apps/api/src/core/models.py", [
+      '"""Module docstring pretending to have:',
+      "import fake_module",
+      "def fake_fn():",
+      '@app.get("/fake")',
+      '"""',
+      "from typing import TYPE_CHECKING",
+      "",
+      "if TYPE_CHECKING:",
+      "    from .typing_only import Alias",
+      "",
+      "# @app.get('/commented-out')",
+      "class Item:",
+      '    """Class docstring.',
+      "    class InnerFake:",
+      '    """',
+      "    name: str",
+      "",
+      "async def fetch_item(",
+      "    item_id: str,",
+      ") -> Item:",
+      '    sql = """',
+      "    def inside_sql():",
+      '    """',
+      "    return Item()",
+      "",
+      "# section header after fetch_item",
+      "def helper_sync(x: int) -> int: return x + 1",
+    ].join("\n"));
+    write("apps/api/src/core/routers/__init__.py", "");
+    write("apps/api/src/core/routers/items.py", [
+      "from fastapi import APIRouter",
+      "",
+      'router = APIRouter(prefix="/items")',
+      "",
+      '@router.get("/{item_id}")',
+      "async def get_item(item_id: str):",
+      "    return {'id': item_id}",
+      "",
+      '@router.api_route("/batch", methods=["POST", "DELETE"])',
+      "def batch_items():",
+      "    return {'ok': True}",
+    ].join("\n"));
+    write("apps/api/src/core/main.py", [
+      "from fastapi import FastAPI",
+      "from .routers import items",
+      "from core.models import (",
+      "    Item,",
+      ")",
+      "",
+      'app = FastAPI(root_path="/v1")',
+      'app.include_router(items.router, prefix="/api")',
+      "",
+      '@app.get("/health")',
+      "def health():",
+      "    return {'status': 'ok'}",
+    ].join("\n"));
+    write("apps/api/tests/test_items.py", [
+      "from fastapi import FastAPI",
+      "fake_app = FastAPI()",
+      '@fake_app.get("/should-not-appear")',
+      "def test_dummy():",
+      "    assert True",
+    ].join("\n"));
+
+    // Flask Blueprint
+    write("apps/flask_svc/bp.py", [
+      "from flask import Blueprint",
+      'bp = Blueprint("admin", __name__, url_prefix="/admin")',
+      '@bp.route("/users", methods=["GET", "POST"])',
+      "def users():",
+      "    return []",
+      '@bp.get("/ping")',
+      "def ping():",
+      "    return 'pong'",
+    ].join("\n"));
+    write("apps/flask_svc/app.py", [
+      "from flask import Flask",
+      "from .bp import bp",
+      "app = Flask(__name__)",
+      'app.register_blueprint(bp, url_prefix="/flask")',
+    ].join("\n"));
+
+    // Django URL patterns + nested include
+    write("apps/dj/shop/urls.py", [
+      "from django.urls import path, re_path",
+      "from . import views",
+      "",
+      "urlpatterns = [",
+      '    path("orders/<int:pk>/", views.order_detail),',
+      '    re_path(r"^legacy/$", views.legacy),',
+      "]",
+    ].join("\n"));
+    write("apps/dj/project/urls.py", [
+      "from django.urls import include, path",
+      "",
+      "urlpatterns = [",
+      '    path("shop/", include("shop.urls")),',
+      "]",
+    ].join("\n"));
+    write("apps/dj/manage.py", "#!/usr/bin/env python\n");
+
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "polyglot init");
+
+    const ev = collectEvidence(root);
+
+    // Check resolved & typeOnly Python imports
+    expect(ev.imports).toEqual(expect.arrayContaining([
+      {
+        source: { path: "apps/api/src/core/models.py", startLine: 9, endLine: 9 },
+        specifier: ".typing_only",
+        target: "apps/api/src/core/typing_only.py",
+        typeOnly: true,
+      },
+      {
+        source: { path: "apps/api/src/core/main.py", startLine: 1, endLine: 1 },
+        specifier: "fastapi",
+        target: null,
+        typeOnly: false,
+      },
+      {
+        source: { path: "apps/api/src/core/main.py", startLine: 2, endLine: 2 },
+        specifier: ".routers.items",
+        target: "apps/api/src/core/routers/items.py",
+        typeOnly: false,
+      },
+      {
+        source: { path: "apps/api/src/core/main.py", startLine: 3, endLine: 5 },
+        specifier: "core.models",
+        target: "apps/api/src/core/models.py",
+        typeOnly: false,
+      },
+      {
+        source: { path: "apps/flask_svc/app.py", startLine: 2, endLine: 2 },
+        specifier: ".bp",
+        target: "apps/flask_svc/bp.py",
+        typeOnly: false,
+      },
+    ]));
+    expect(ev.imports.some((i) => i.specifier === "fake_module")).toBe(false);
+
+    // Check declarations & exact line spans (comment/docstring immunity)
+    expect(ev.declarations).toEqual(expect.arrayContaining([
+      { kind: "class", name: "Item", source: { path: "apps/api/src/core/models.py", startLine: 12, endLine: 16 } },
+      { kind: "function", name: "fetch_item", source: { path: "apps/api/src/core/models.py", startLine: 18, endLine: 24 } },
+      { kind: "function", name: "helper_sync", source: { path: "apps/api/src/core/models.py", startLine: 27, endLine: 27 } },
+    ]));
+    expect(ev.declarations.some((d) => d.name === "fake_fn" || d.name === "InnerFake" || d.name === "inside_sql")).toBe(false);
+
+    // Check polyglot httpBoundaries
+    expect(ev.httpBoundaries?.proxies).toEqual([
+      expect.objectContaining({
+        framework: "next-rewrite",
+        sourcePath: "/api/:path*",
+        destination: "http://localhost:8000/v1/api/:path*",
+      }),
+    ]);
+    expect(ev.httpBoundaries?.appPrefixes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ framework: "fastapi", globalPrefix: "/v1", directory: "apps/api" }),
+      expect.objectContaining({ framework: "fastapi", globalPrefix: "/api", directory: "apps/api" }),
+      expect.objectContaining({ framework: "flask", globalPrefix: "/flask" }),
+      expect.objectContaining({ framework: "django", globalPrefix: "/shop" }),
+    ]));
+    expect(ev.httpBoundaries?.routes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ framework: "next-app-router", method: "GET", fullPathHint: "/health" }),
+      expect.objectContaining({ framework: "fastapi", method: "GET", localPath: "/health", mountPrefix: "/v1", fullPathHint: "/v1/health" }),
+      expect.objectContaining({ framework: "fastapi", method: "GET", localPath: "/{item_id}", mountPrefix: "/v1/api/items", fullPathHint: "/v1/api/items/{item_id}" }),
+      expect.objectContaining({ framework: "fastapi", method: "POST", localPath: "/batch", mountPrefix: "/v1/api/items", fullPathHint: "/v1/api/items/batch" }),
+      expect.objectContaining({ framework: "fastapi", method: "DELETE", localPath: "/batch", mountPrefix: "/v1/api/items", fullPathHint: "/v1/api/items/batch" }),
+      expect.objectContaining({ framework: "flask", method: "GET", localPath: "/users", mountPrefix: "/flask/admin", fullPathHint: "/flask/admin/users" }),
+      expect.objectContaining({ framework: "flask", method: "POST", localPath: "/users", mountPrefix: "/flask/admin", fullPathHint: "/flask/admin/users" }),
+      expect.objectContaining({ framework: "flask", method: "GET", localPath: "/ping", mountPrefix: "/flask/admin", fullPathHint: "/flask/admin/ping" }),
+      {
+        source: { path: "apps/dj/shop/urls.py", startLine: 5, endLine: 5 },
+        framework: "django",
+        method: "ALL",
+        localPath: "/orders/<int:pk>",
+        mountPrefix: "/shop",
+        fullPathHint: "/shop/orders/<int:pk>",
+      },
+      {
+        source: { path: "apps/dj/shop/urls.py", startLine: 6, endLine: 6 },
+        framework: "django",
+        method: "ALL",
+        localPath: "/legacy",
+        mountPrefix: "/shop",
+        fullPathHint: "/shop/legacy",
+      },
+    ]));
+    expect(ev.httpBoundaries?.routes.some((r) => r.localPath === "/fake" || r.localPath === "/commented-out" || r.localPath === "/should-not-appear")).toBe(false);
+
+    // Incremental parity: clean run, leaf .py edit, hub .py edit, add & remove .py file.
+    expect(collectEvidence(root, { baseEvidence: ev })).toEqual(ev);
+
+    const modelsPath = join(root, "apps/api/src/core/models.py");
+    writeFileSync(modelsPath, `# top banner 1\n# top banner 2\n${readFileSync(modelsPath, "utf8")}`);
+    git("mv", "apps/api/tests/test_items.py", "apps/api/tests/items_test.py");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "leaf py shift and rename");
+
+    const afterLeafEdit = collectEvidence(root, { baseEvidence: ev });
+    expect(afterLeafEdit).toEqual(collectEvidence(root));
+
+    // Freshness & refreshBrief on Python citations + renamed Python test file.
+    const pyBrief = briefSchema.parse({
+      formatVersion: 3,
+      title: "Polyglot Py+Next Onboarding",
+      locale: "en",
+      overview: {
+        text: "Next.js web fronts the FastAPI models module.",
+        status: "observed",
+        evidence: [{ path: "apps/api/src/core/models.py", startLine: 18, endLine: 24 }],
+      },
+      stack: [
+        {
+          text: "FastAPI backend declared in pyproject.toml.",
+          status: "observed",
+          evidence: [{ path: "apps/api/pyproject.toml", startLine: 1, endLine: 3 }],
+        },
+      ],
+      localSetup: {
+        prerequisites: [],
+        steps: [
+          {
+            text: "Inspect pyproject manifest for backend config.",
+            status: "observed",
+            evidence: [{ path: "apps/api/pyproject.toml", startLine: 1, endLine: 3 }],
+            cwd: "apps/api",
+            command: "cat pyproject.toml",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+          },
+        ],
+        blockers: [],
+      },
+      firstTask: {
+        title: "Verify test helper",
+        goal: "Run item tests and confirm models stay intact.",
+        files: [
+          {
+            text: "Item model definition.",
+            status: "observed",
+            evidence: [{ path: "apps/api/src/core/models.py", startLine: 12, endLine: 16 }],
+          },
+        ],
+        tests: [
+          {
+            id: "py_test",
+            text: "Run Python item test.",
+            status: "observed",
+            evidence: [{ path: "apps/api/tests/test_items.py", startLine: 4, endLine: 5 }],
+            cwd: "apps/api",
+            command: "echo test",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+            resultCheck: {
+              kind: "node-test",
+              minimumPassed: 1,
+              expectedTests: [{ path: "apps/api/tests/test_items.py", fullName: "test_dummy" }],
+            },
+          },
+        ],
+        criteria: [
+          {
+            text: "Item tests pass.",
+            status: "observed",
+            evidence: [{ path: "apps/api/tests/test_items.py", startLine: 4, endLine: 5 }],
+            verification: { kind: "tests", ids: ["py_test"] },
+          },
+        ],
+        blockers: [],
+      },
+      components: [
+        {
+          id: "api",
+          name: "FastAPI Core",
+          text: "FastAPI application mounts item routes.",
+          status: "observed",
+          evidence: [{ path: "apps/api/src/core/main.py", startLine: 7, endLine: 8 }],
+        },
+      ],
+      connections: [],
+      flow: {
+        name: "Health check flow",
+        steps: [
+          {
+            from: "api",
+            to: "api",
+            text: "App handles health endpoint.",
+            status: "observed",
+            evidence: [{ path: "apps/api/src/core/main.py", startLine: 10, endLine: 12 }],
+          },
+        ],
+      },
+      rules: [],
+      openQuestions: [],
+    });
+
+    const refreshed = refreshBrief({
+      directory: root,
+      oldEvidence: ev,
+      oldBrief: pyBrief,
+      newEvidence: afterLeafEdit,
+      strict: true,
+    });
+    expect(refreshed.freshnessBefore.overallStatus).toBe("stale");
+    expect(refreshed.appliedShifts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        claimPath: "overview",
+        from: { path: "apps/api/src/core/models.py", startLine: 18, endLine: 24 },
+        to: { path: "apps/api/src/core/models.py", startLine: 20, endLine: 26 },
+      }),
+      expect.objectContaining({
+        claimPath: "firstTask.tests[0]",
+        from: { path: "apps/api/tests/test_items.py", startLine: 4, endLine: 5 },
+        to: { path: "apps/api/tests/items_test.py", startLine: 4, endLine: 5 },
+      }),
+    ]));
+    expect(refreshed.updatedExpectedTests).toEqual([
+      {
+        claimPath: "firstTask.tests[0]",
+        from: "apps/api/tests/test_items.py",
+        to: "apps/api/tests/items_test.py",
+      },
+    ]);
+    expect(refreshed.freshnessAfter.overallStatus).toBe("fresh");
+
+    // Hub .py edit + add/remove .py file incremental parity.
+    write("apps/api/src/core/main.py", [
+      "from fastapi import FastAPI",
+      "from .routers import items",
+      'app = FastAPI(root_path="/v2")',
+      'app.include_router(items.router, prefix="/api")',
+    ].join("\n"));
+    write("apps/api/src/core/extra.py", "def extra():\n    return 1\n");
+    const afterHubAndAdd = collectEvidence(root, { baseEvidence: afterLeafEdit });
+    expect(afterHubAndAdd).toEqual(collectEvidence(root));
+    expect(afterHubAndAdd.httpBoundaries?.routes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ framework: "fastapi", fullPathHint: "/v2/api/items/{item_id}" }),
+    ]));
+
+    rmSync(join(root, "apps/api/src/core/extra.py"));
+    const afterRemove = collectEvidence(root, { baseEvidence: afterHubAndAdd });
+    expect(afterRemove).toEqual(collectEvidence(root));
+
+    // CLI `--no-py` flag check via compiled entrypoint.
+    const cliOut = join(root, "no-py-evidence.json");
+    const cliResult = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("../dist/scripts/collect-repo.js", import.meta.url)), root, cliOut, "--no-py"],
+      { encoding: "utf8" },
+    );
+    expect(cliResult.status).toBe(0);
+    const cliEv = JSON.parse(readFileSync(cliOut, "utf8"));
+    expect(cliEv.files.some((f: { path: string }) => /\.(?:py|pyi)$/i.test(f.path))).toBe(false);
+    expect(cliEv.files.some((f: { path: string }) => f.path === "apps/web/app/health/route.ts")).toBe(true);
+  });
+
+  it("discovers Go workspaces, modules, lockfiles, configs, exclusions, and --no-go", () => {
+    const root = mkdtempSync(join(tmpdir(), "go-discovery-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+
+    write("vendor/example.com/dep/dep.go", "package dep\nfunc Ignored() {}\n");
+    write(".golangci.yml", "run:\n  timeout: 3m\n");
+    write(".goreleaser.yml", "version: 2\n");
+    write("sqlc.yaml", "version: '2'\n");
+
+    write("go.work", [
+      "go 1.23",
+      "",
+      "use (",
+      "  ./services/orders",
+      "  ./pkg/shared",
+      ")",
+    ].join("\n"));
+    write("services/orders/go.mod", [
+      "module github.com/acme/orders",
+      "",
+      "go 1.23",
+      "",
+      "require (",
+      "  github.com/gin-gonic/gin v1.10.0",
+      "  gorm.io/gorm v1.25.10",
+      "  github.com/stretchr/testify v1.9.0 // indirect",
+      ")",
+    ].join("\n"));
+    write("services/orders/go.sum", "github.com/gin-gonic/gin v1.10.0 h1:abc=\n");
+    write("services/orders/orders.go", "package orders\nfunc List() {}\n");
+    write("services/orders/orders_test.go", "package orders\nfunc TestList() {}\n");
+    write("pkg/shared/go.mod", "module github.com/acme/shared\ngo 1.23\n");
+    write("pkg/shared/id.go", "package shared\nfunc NewID() string { return \"1\" }\n");
+    write("tools/echocli/go.mod", [
+      "module github.com/acme/echocli",
+      "go 1.23",
+      "require github.com/labstack/echo/v4 v4.12.0",
+      "require github.com/gofiber/fiber/v2 v2.52.5",
+      "require github.com/go-chi/chi/v5 v5.1.0",
+      "require github.com/gorilla/mux v1.8.1",
+      "require github.com/sqlc-dev/sqlc v1.27.0",
+    ].join("\n"));
+    write("tools/echocli/main.go", "package main\nfunc main() {}\n");
+
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "go init");
+
+    const ev = collectEvidence(root);
+    const fileKinds = new Map(ev.files.map((f) => [f.path, f.kind]));
+
+    expect(ev.files.some((f) => f.path.startsWith("vendor/"))).toBe(false);
+    expect(fileKinds.get("go.work")).toBe("manifest");
+    expect(fileKinds.get("services/orders/go.mod")).toBe("manifest");
+    expect(fileKinds.get("services/orders/go.sum")).toBe("manifest");
+    expect(fileKinds.get(".golangci.yml")).toBe("config");
+    expect(fileKinds.get(".goreleaser.yml")).toBe("config");
+    expect(fileKinds.get("sqlc.yaml")).toBe("config");
+    expect(fileKinds.get("services/orders/orders.go")).toBe("source");
+    expect(fileKinds.get("services/orders/orders_test.go")).toBe("test");
+
+    expect(ev.packageManagers).toEqual(["go"]);
+    expect(ev.packages).toEqual([
+      {
+        path: "go.work",
+        directory: ".",
+        name: null,
+        packageManagerField: null,
+        detectedManagers: ["go"],
+        lockfiles: [],
+        workspaceRole: "workspace-root",
+        hasWorkspaces: true,
+        scriptNames: [],
+        scripts: {},
+        frameworks: [],
+        ecosystem: "go",
+      },
+      {
+        path: "pkg/shared/go.mod",
+        directory: "pkg/shared",
+        name: "github.com/acme/shared",
+        packageManagerField: null,
+        detectedManagers: ["go"],
+        lockfiles: [],
+        workspaceRole: "workspace-member",
+        hasWorkspaces: false,
+        scriptNames: [],
+        scripts: {},
+        frameworks: [],
+        ecosystem: "go",
+      },
+      {
+        path: "services/orders/go.mod",
+        directory: "services/orders",
+        name: "github.com/acme/orders",
+        packageManagerField: null,
+        detectedManagers: ["go"],
+        lockfiles: ["services/orders/go.sum"],
+        workspaceRole: "workspace-member",
+        hasWorkspaces: false,
+        scriptNames: [],
+        scripts: {},
+        frameworks: ["gin", "gorm", "testify"],
+        ecosystem: "go",
+      },
+      {
+        path: "tools/echocli/go.mod",
+        directory: "tools/echocli",
+        name: "github.com/acme/echocli",
+        packageManagerField: null,
+        detectedManagers: ["go"],
+        lockfiles: [],
+        workspaceRole: "standalone-subproject",
+        hasWorkspaces: false,
+        scriptNames: [],
+        scripts: {},
+        frameworks: ["chi", "echo", "fiber", "gorilla-mux", "sqlc"],
+        ecosystem: "go",
+      },
+    ]);
+
+    const noGo = collectEvidence(root, { includeGo: false });
+    expect(noGo.files.some((f) => /\.go$/i.test(f.path))).toBe(false);
+
+    const cliOut = join(root, "no-go.json");
+    const cliRes = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("../dist/scripts/collect-repo.js", import.meta.url)), root, cliOut, "--no-go"],
+      { encoding: "utf8" },
+    );
+    expect(cliRes.status).toBe(0);
+    const cliEv = JSON.parse(readFileSync(cliOut, "utf8"));
+    expect(cliEv.files.some((f: { path: string }) => /\.go$/i.test(f.path))).toBe(false);
+
+    // Mutate go.mod framework dependency and verify incremental invalidation + diffEvidence.
+    write("pkg/shared/go.mod", "module github.com/acme/shared\ngo 1.23\nrequire gorm.io/gorm v1.25.10\n");
+    const updated = collectEvidence(root, { baseEvidence: ev });
+    expect(updated).toEqual(collectEvidence(root));
+    const diff = diffEvidence(ev, updated);
+    expect(diff.changedPackages).toEqual([
+      {
+        path: "pkg/shared/go.mod",
+        addedScripts: [],
+        removedScripts: [],
+        changedScripts: [],
+        addedFrameworks: ["gorm"],
+        removedFrameworks: [],
+        managersChanged: false,
+      },
+    ]);
+  });
+
+  it("extracts Go imports, declarations, net/http/Gin/Echo/Fiber/Chi HTTP boundaries, polyglot Vite proxy, and incremental parity", () => {
+    const root = mkdtempSync(join(tmpdir(), "go-extract-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+
+    // Polyglot frontend (Vite proxy)
+    write("web/package.json", JSON.stringify({ name: "web", dependencies: { vite: "6.0.0" } }));
+    write("web/vite.config.ts", [
+      "export default {",
+      "  server: {",
+      '    proxy: { "/api": { target: "http://localhost:8080" } },',
+      "  },",
+      "};",
+    ].join("\n"));
+    write("web/src/client.ts", 'export function ping() { return "/api/v1/orders/list"; }\n');
+
+    write("go.mod", [
+      "module github.com/acme/api",
+      "go 1.23",
+      "require (",
+      "  github.com/gin-gonic/gin v1.10.0",
+      "  github.com/labstack/echo/v4 v4.12.0",
+      "  github.com/gofiber/fiber/v2 v2.52.5",
+      "  github.com/go-chi/chi/v5 v5.1.0",
+      ")",
+    ].join("\n"));
+
+    write("internal/orders/helper.go", "package orders\nfunc formatID(id string) string { return id }\n");
+    write("internal/orders/orders.go", [
+      "package orders",
+      'import "github.com/gin-gonic/gin"',
+      "",
+      "/* Block comment pretending:",
+      'import "fake/pkg"',
+      "func FakeComment() {}",
+      "*/",
+      "const query = `",
+      "func FakeInsideBacktick() {}",
+      'r.GET("/fake-raw", noop)',
+      "`",
+      "",
+      "type Order struct {",
+      "    ID string",
+      "}",
+      "",
+      "type Repository interface {",
+      "    Find(id string) Order",
+      "}",
+      "",
+      "type (",
+      "    OrderID string",
+      "    Finder interface {",
+      "        Get() Order",
+      "    }",
+      ")",
+      "",
+      "type Server struct{}",
+      "",
+      "func (s *Server) Detail(",
+      "    c *gin.Context,",
+      ") {",
+      "    _ = formatID(\"1\")",
+      "}",
+      "",
+      "func Register(rg *gin.RouterGroup) {",
+      '    rg.GET("/list", noop)',
+      "}",
+    ].join("\n"));
+    write("internal/orders/orders_test.go", [
+      "package orders",
+      'import "github.com/gin-gonic/gin"',
+      "func TestOrders() {",
+      "    r := gin.New()",
+      '    r.GET("/should-not-appear", nil)',
+      "}",
+    ].join("\n"));
+
+    write("internal/users/routes.go", [
+      "package users",
+      'import "github.com/go-chi/chi/v5"',
+      "func Router() chi.Router {",
+      "    r := chi.NewRouter()",
+      '    r.Get("/profile", profileHandler)',
+      "    return r",
+      "}",
+    ].join("\n"));
+
+    write("cmd/server/main.go", [
+      "package main",
+      "",
+      "import (",
+      '    "net/http"',
+      '    "github.com/gin-gonic/gin"',
+      '    "github.com/labstack/echo/v4"',
+      '    "github.com/gofiber/fiber/v2"',
+      '    "github.com/go-chi/chi/v5"',
+      '    "github.com/acme/api/internal/orders"',
+      '    "github.com/acme/api/internal/users"',
+      ")",
+      "",
+      "func setupServers() {",
+      "    // net/http",
+      "    mux := http.NewServeMux()",
+      '    mux.HandleFunc("GET /items/{id}", itemHandler)',
+      '    http.HandleFunc("/healthz", healthHandler)',
+      "",
+      "    // Gin + group + chain + cross-package helper",
+      "    r := gin.Default()",
+      '    v1 := r.Group("/api/v1")',
+      '    v1.POST("/orders", createOrder)',
+      '    orders.Register(v1)',
+      '    r.Group("/chained").GET("/ping", pingHandler)',
+      "    _ = cache.Get(\"skip-non-http-single-arg\")",
+      "",
+      "    // Echo",
+      "    e := echo.New()",
+      '    e.Group("/echo-api").GET("/status", statusHandler)',
+      '    e.Add("DELETE", "/echo/item", deleteHandler)',
+      "",
+      "    // Fiber",
+      "    app := fiber.New()",
+      '    fv := app.Group("/fiber", authMiddleware)',
+      '    fv.Post("/submit", submitHandler)',
+      "",
+      "    // Chi Route + nested Route + Mount + Method",
+      "    cr := chi.NewRouter()",
+      '    cr.Route("/chi", func(api chi.Router) {',
+      '        api.Route("/v2", func(v2 chi.Router) {',
+      '            v2.Get("/users", listUsersHandler)',
+      "        })",
+      "    })",
+      '    cr.Method("PUT", "/chi/put", putHandler)',
+      '    cr.Mount("/mounted", users.Router())',
+      "}",
+    ].join("\n"));
+
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "go extract init");
+
+    const ev = collectEvidence(root);
+
+    // Imports resolution (<dirname>.go precedence: orders.go over helper.go) & external/comment immunity
+    expect(ev.imports).toEqual(expect.arrayContaining([
+      {
+        source: { path: "cmd/server/main.go", startLine: 4, endLine: 4 },
+        specifier: "net/http",
+        target: null,
+        typeOnly: false,
+      },
+      {
+        source: { path: "cmd/server/main.go", startLine: 9, endLine: 9 },
+        specifier: "github.com/acme/api/internal/orders",
+        target: "internal/orders/orders.go",
+        typeOnly: false,
+      },
+      {
+        source: { path: "cmd/server/main.go", startLine: 10, endLine: 10 },
+        specifier: "github.com/acme/api/internal/users",
+        target: "internal/users/routes.go",
+        typeOnly: false,
+      },
+    ]));
+    expect(ev.imports.some((i) => i.specifier === "fake/pkg")).toBe(false);
+
+    // Declarations: structs, interfaces, grouped types, receiver methods, functions + exact line spans
+    expect(ev.declarations).toEqual(expect.arrayContaining([
+      { kind: "type", name: "Order", source: { path: "internal/orders/orders.go", startLine: 13, endLine: 15 } },
+      { kind: "interface", name: "Repository", source: { path: "internal/orders/orders.go", startLine: 17, endLine: 19 } },
+      { kind: "type", name: "OrderID", source: { path: "internal/orders/orders.go", startLine: 22, endLine: 22 } },
+      { kind: "interface", name: "Finder", source: { path: "internal/orders/orders.go", startLine: 23, endLine: 25 } },
+      { kind: "type", name: "Server", source: { path: "internal/orders/orders.go", startLine: 28, endLine: 28 } },
+      { kind: "function", name: "Server.Detail", source: { path: "internal/orders/orders.go", startLine: 30, endLine: 34 } },
+      { kind: "function", name: "Register", source: { path: "internal/orders/orders.go", startLine: 36, endLine: 38 } },
+      { kind: "function", name: "setupServers", source: { path: "cmd/server/main.go", startLine: 13, endLine: 46 } },
+    ]));
+    expect(ev.declarations.some((d) => d.name === "FakeComment" || d.name === "FakeInsideBacktick")).toBe(false);
+
+    // Polyglot Vite proxy + all 5 Go frameworks
+    expect(ev.httpBoundaries?.proxies).toEqual([
+      expect.objectContaining({
+        framework: "vite-proxy",
+        sourcePath: "/api",
+        destination: "http://localhost:8080",
+      }),
+    ]);
+    expect(ev.httpBoundaries?.routes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ framework: "net-http", method: "GET", localPath: "/items/{id}", fullPathHint: "/items/{id}" }),
+      expect.objectContaining({ framework: "net-http", method: "ALL", localPath: "/healthz", fullPathHint: "/healthz" }),
+      expect.objectContaining({ framework: "gin", method: "POST", localPath: "/orders", mountPrefix: "/api/v1", fullPathHint: "/api/v1/orders" }),
+      expect.objectContaining({ framework: "gin", method: "GET", localPath: "/list", mountPrefix: "/api/v1", fullPathHint: "/api/v1/list" }),
+      expect.objectContaining({ framework: "gin", method: "GET", localPath: "/ping", mountPrefix: "/chained", fullPathHint: "/chained/ping" }),
+      expect.objectContaining({ framework: "echo", method: "GET", localPath: "/status", mountPrefix: "/echo-api", fullPathHint: "/echo-api/status" }),
+      expect.objectContaining({ framework: "echo", method: "DELETE", localPath: "/echo/item", fullPathHint: "/echo/item" }),
+      expect.objectContaining({ framework: "fiber", method: "POST", localPath: "/submit", mountPrefix: "/fiber", fullPathHint: "/fiber/submit" }),
+      expect.objectContaining({ framework: "chi", method: "GET", localPath: "/users", mountPrefix: "/chi/v2", fullPathHint: "/chi/v2/users" }),
+      expect.objectContaining({ framework: "chi", method: "PUT", localPath: "/chi/put", fullPathHint: "/chi/put" }),
+      expect.objectContaining({ framework: "chi", method: "GET", localPath: "/profile", mountPrefix: "/mounted", fullPathHint: "/mounted/profile" }),
+    ]));
+    expect(ev.httpBoundaries?.routes.some((r) =>
+      r.localPath === "/fake-raw" || r.localPath === "/should-not-appear" || r.localPath.includes("skip-non-http"),
+    )).toBe(false);
+
+    // Incremental parity: clean, leaf edit, hub edit, add & remove .go file
+    expect(collectEvidence(root, { baseEvidence: ev })).toEqual(ev);
+
+    const helperPath = join(root, "internal/orders/helper.go");
+    writeFileSync(helperPath, `// top comment 1\n// top comment 2\n${readFileSync(helperPath, "utf8")}`);
+    git("mv", "internal/orders/orders_test.go", "internal/orders/orders_unit_test.go");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "go leaf shift");
+
+    const afterLeaf = collectEvidence(root, { baseEvidence: ev });
+    expect(afterLeaf).toEqual(collectEvidence(root));
+
+    // Refresh shifted Go citation & renamed *_test.go
+    const goBrief = briefSchema.parse({
+      formatVersion: 3,
+      title: "Polyglot Go Onboarding",
+      locale: "en",
+      overview: {
+        text: "Helper formats order identifiers.",
+        status: "observed",
+        evidence: [{ path: "internal/orders/helper.go", startLine: 2, endLine: 2 }],
+      },
+      stack: [
+        {
+          text: "Go module uses Gin, Echo, Fiber, and Chi.",
+          status: "observed",
+          evidence: [{ path: "go.mod", startLine: 1, endLine: 3 }],
+        },
+      ],
+      localSetup: {
+        prerequisites: [],
+        steps: [
+          {
+            text: "Build Go packages locally.",
+            status: "observed",
+            evidence: [{ path: "go.mod", startLine: 1, endLine: 2 }],
+            cwd: ".",
+            command: "go build ./...",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+          },
+        ],
+        blockers: [],
+      },
+      firstTask: {
+        title: "Verify orders test",
+        goal: "Run unit tests for orders package.",
+        files: [
+          {
+            text: "Orders package module.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders.go", startLine: 13, endLine: 15 }],
+          },
+        ],
+        tests: [
+          {
+            id: "go_test",
+            text: "Run orders Go test.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders_test.go", startLine: 3, endLine: 6 }],
+            cwd: ".",
+            command: "go test ./internal/orders",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+            resultCheck: { kind: "summary", expected: "PASS" },
+          },
+        ],
+        criteria: [
+          {
+            text: "Orders tests pass.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders_test.go", startLine: 3, endLine: 6 }],
+            verification: { kind: "tests", ids: ["go_test"] },
+          },
+        ],
+        blockers: [],
+      },
+      components: [
+        {
+          id: "api",
+          name: "Go Server",
+          text: "Server wires all routers.",
+          status: "observed",
+          evidence: [{ path: "cmd/server/main.go", startLine: 13, endLine: 46 }],
+        },
+      ],
+      connections: [],
+      flow: {
+        name: "Order creation flow",
+        steps: [
+          {
+            from: "api",
+            to: "api",
+            text: "Gin handles order POST route.",
+            status: "observed",
+            evidence: [{ path: "cmd/server/main.go", startLine: 21, endLine: 21 }],
+          },
+        ],
+      },
+      rules: [],
+      openQuestions: [],
+    });
+
+    const refreshed = refreshBrief({
+      directory: root,
+      oldEvidence: ev,
+      oldBrief: goBrief,
+      newEvidence: afterLeaf,
+      strict: true,
+    });
+    expect(refreshed.freshnessBefore.overallStatus).toBe("shifted");
+    expect(refreshed.appliedShifts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        claimPath: "overview",
+        from: { path: "internal/orders/helper.go", startLine: 2, endLine: 2 },
+        to: { path: "internal/orders/helper.go", startLine: 4, endLine: 4 },
+      }),
+      expect.objectContaining({
+        claimPath: "firstTask.tests[0]",
+        from: { path: "internal/orders/orders_test.go", startLine: 3, endLine: 6 },
+        to: { path: "internal/orders/orders_unit_test.go", startLine: 3, endLine: 6 },
+      }),
+    ]));
+    expect(refreshed.freshnessAfter.overallStatus).toBe("fresh");
+
+    // Hub edit (route prefix change) + add .go file + remove .go file incremental parity
+    write("cmd/server/main.go", readFileSync(join(root, "cmd/server/main.go"), "utf8").replace('"/api/v1"', '"/api/v2"'));
+    write("internal/orders/extra.go", "package orders\nfunc Extra() {}\n");
+    const afterHubAndAdd = collectEvidence(root, { baseEvidence: afterLeaf });
+    expect(afterHubAndAdd).toEqual(collectEvidence(root));
+    expect(afterHubAndAdd.httpBoundaries?.routes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ framework: "gin", fullPathHint: "/api/v2/orders" }),
+    ]));
+
+    rmSync(join(root, "internal/orders/extra.go"));
+    const afterRemove = collectEvidence(root, { baseEvidence: afterHubAndAdd });
+    expect(afterRemove).toEqual(collectEvidence(root));
+  });
+
+  it("enforces Python and Go command safety rules without false positives on read-only checks", () => {
+    const destructiveCmds = [
+      "python manage.py flush",
+      "uv run python manage.py flush --noinput",
+      "alembic downgrade -1",
+      "flask db downgrade",
+      "goose -dir db/migrations reset",
+      'migrate -path ./migrations -database "$DB_URL" drop',
+    ];
+    for (const cmd of destructiveCmds) {
+      const res = inspectCommandSafety(cmd);
+      expect(res.detectedRiskLevel, cmd).toBe("destructive");
+      expect(res.detectedSideEffects, cmd).toContain("resets-data");
+      expect(res.requiresSafetyTagInStrict, cmd).toBe(true);
+      expect(() =>
+        validateCommandSafetyDeclaration(cmd, { riskLevel: "safe", sideEffects: ["none"] }, res, { strict: true }),
+      ).toThrow();
+      expect(() =>
+        validateCommandSafetyDeclaration(cmd, {}, res, { strict: true }),
+      ).toThrow(/Strict mode requires safety metadata/);
+    }
+
+    const migrationCmds = [
+      "alembic upgrade head",
+      "python3 manage.py migrate",
+      "python -m flask db upgrade",
+      "goose -dir migrations up",
+      'migrate -path ./migrations -database "$DB_URL" up',
+    ];
+    for (const cmd of migrationCmds) {
+      const res = inspectCommandSafety(cmd);
+      expect(res.detectedRiskLevel, cmd).toBe("caution");
+      expect(res.detectedSideEffects, cmd).toContain("db-mutation");
+      expect(res.requiresSafetyTagInStrict, cmd).toBe(true);
+      expect(() =>
+        validateCommandSafetyDeclaration(cmd, { riskLevel: "safe", sideEffects: ["none"] }, res, { strict: true }),
+      ).toThrow();
+    }
+
+    const cacheClean = inspectCommandSafety("go clean -modcache");
+    expect(cacheClean.detectedRiskLevel).toBe("caution");
+    expect(cacheClean.detectedSideEffects).toContain("writes-files");
+    expect(cacheClean.requiresSafetyTagInStrict).toBe(true);
+
+    const installCmds = [
+      "pip install -r requirements.txt",
+      "uv sync",
+      "poetry install",
+      "go mod download",
+      "go install ./cmd/api",
+    ];
+    for (const cmd of installCmds) {
+      const res = inspectCommandSafety(cmd);
+      expect(res.detectedRiskLevel, cmd).toBe("caution");
+      expect(res.detectedSideEffects, cmd).toContain("installs-deps");
+      expect(res.requiresSafetyTagInStrict, cmd).toBe(false);
+    }
+
+    const readOnlyCmds = [
+      "pytest -q",
+      "mypy src",
+      "ruff check .",
+      "alembic current",
+      "alembic check",
+      "python manage.py check",
+      "go test -json ./...",
+      "go vet ./...",
+      "goose status",
+      "migrate version",
+      'echo "alembic upgrade head"',
+    ];
+    for (const cmd of readOnlyCmds) {
+      const res = inspectCommandSafety(cmd);
+      expect(res.detectedRiskLevel, cmd).toBe("safe");
+      expect(res.detectedSideEffects, cmd).toEqual(["none"]);
+      expect(res.requiresSafetyTagInStrict, cmd).toBe(false);
+    }
+  });
+
+  it("renders and validates pytest-junit XML guards including subproject classname matching, src layout, and skip/error rejection", () => {
+    const root = mkdtempSync(join(tmpdir(), "pytest-junit-guard-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+
+    write("pyproject.toml", '[tool.uv.workspace]\nmembers = ["services/*"]\n');
+    write("services/api/pyproject.toml", '[project]\nname = "api"\ndependencies = ["pytest>=8.0"]\n');
+    write("services/api/src/pkg/__init__.py", "");
+    write("services/api/tests/__init__.py", "");
+    write("services/api/tests/test_orders.py", [
+      "class TestCheckout:",
+      "    def test_total(self):",
+      "        assert 1 + 1 == 2",
+      "",
+      "def test_valid():",
+      "    assert True",
+    ].join("\n"));
+    write("services/api/src/pkg/test_auth.py", "def test_login():\n    assert True\n");
+
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "pytest guard init");
+
+    const inventory = collectEvidence(root);
+    const pyBrief = briefSchema.parse({
+      formatVersion: 3,
+      title: "Pytest Guard Fixture",
+      locale: "en",
+      overview: {
+        text: "API service tested via pytest.",
+        status: "observed",
+        evidence: [{ path: "services/api/pyproject.toml", startLine: 1, endLine: 2 }],
+      },
+      stack: [
+        {
+          text: "Python API uses pytest.",
+          status: "observed",
+          evidence: [{ path: "services/api/pyproject.toml", startLine: 1, endLine: 2 }],
+        },
+      ],
+      localSetup: {
+        prerequisites: [],
+        steps: [
+          {
+            text: "Show Python version.",
+            status: "observed",
+            evidence: [{ path: "services/api/pyproject.toml", startLine: 1, endLine: 2 }],
+            cwd: ".",
+            command: "python3 --version",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+          },
+        ],
+        blockers: [],
+      },
+      firstTask: {
+        title: "Verify checkout and auth tests",
+        goal: "Run pytest guard accurately.",
+        files: [
+          {
+            text: "Inspect checkout tests.",
+            status: "observed",
+            evidence: [{ path: "services/api/tests/test_orders.py", startLine: 1, endLine: 6 }],
+          },
+        ],
+        tests: [
+          {
+            id: "py_orders",
+            text: "Run pytest suite for api service.",
+            status: "observed",
+            evidence: [
+              { path: "services/api/tests/test_orders.py", startLine: 1, endLine: 6 },
+              { path: "services/api/src/pkg/test_auth.py", startLine: 1, endLine: 2 },
+            ],
+            cwd: ".",
+            command: "pytest services/api",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+            resultCheck: {
+              kind: "pytest-junit",
+              minimumPassed: 3,
+              expectedTests: [
+                { path: "services/api/tests/test_orders.py", fullName: "test_valid" },
+                { path: "services/api/tests/test_orders.py", fullName: "TestCheckout test_total[usd]" },
+                { path: "services/api/src/pkg/test_auth.py", fullName: "test_login" },
+              ],
+            },
+          },
+        ],
+        criteria: [
+          {
+            text: "Checkout and auth tests pass.",
+            status: "observed",
+            evidence: [{ path: "services/api/tests/test_orders.py", startLine: 2, endLine: 6 }],
+            verification: { kind: "tests", ids: ["py_orders"] },
+          },
+        ],
+        blockers: [],
+      },
+      components: [
+        {
+          id: "api",
+          name: "API",
+          text: "Python API package.",
+          status: "observed",
+          evidence: [{ path: "services/api/pyproject.toml", startLine: 1, endLine: 2 }],
+        },
+      ],
+      connections: [],
+      flow: {
+        name: "Checkout flow",
+        steps: [
+          {
+            from: "api",
+            to: "api",
+            text: "Validates checkout.",
+            status: "observed",
+            evidence: [{ path: "services/api/tests/test_orders.py", startLine: 5, endLine: 6 }],
+          },
+        ],
+      },
+      rules: [],
+      openQuestions: [],
+    });
+
+    const outMd = join(root, "ONBOARDING.md");
+    const report = renderReport(root, inventory, pyBrief, outMd, { strict: true });
+    expect(report).toContain('--junitxml="$test_report"');
+    expect(verifyFinalReport(root, inventory, pyBrief, outMd, report, { strict: true })).toBeUndefined();
+
+    // Strict mode rejects missing expectedTests on pytest-junit.
+    const noExpected = structuredClone(pyBrief);
+    delete (noExpected.firstTask!.tests[0].resultCheck as { expectedTests?: unknown }).expectedTests;
+    expect(() => renderReport(root, inventory, noExpected, outMd, { strict: true }))
+      .toThrow(/Strict mode requires expectedTests for first-task test "py_orders" \(pytest-junit\)/);
+
+    const guardMatch = report.match(
+      /node --input-type=commonjs - "\$test_report" (\d+) ('[^']*'|[^\n]+) <<'CHECK_TEST_RESULTS'\n([\s\S]*?)\nCHECK_TEST_RESULTS/,
+    );
+    expect(guardMatch).not.toBeNull();
+    const minPassed = guardMatch![1];
+    const expectedJson = guardMatch![2].startsWith("'")
+      ? guardMatch![2].slice(1, -1).replaceAll("'\\''", "'")
+      : guardMatch![2];
+    const validatorScript = guardMatch![3];
+
+    const scratchDir = mkdtempSync(join(tmpdir(), "pytest-xml-scratch-"));
+    tempPaths.push(scratchDir);
+    const runPytestValidator = (xmlBody: string) => {
+      const xmlFile = join(scratchDir, `pytest-${Math.random().toString(16).slice(2)}.xml`);
+      writeFileSync(xmlFile, xmlBody);
+      return spawnSync(
+        process.execPath,
+        ["--input-type=commonjs", "-", xmlFile, minPassed, expectedJson],
+        { cwd: root, input: validatorScript, encoding: "utf8" },
+      );
+    };
+
+    // 1. Valid xunit1 output (no `file` attribute, subproject classname resolution + src. stripped pkg.test_auth) + harmless skipped extra case
+    const validXml = runPytestValidator([
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<testsuites name="pytest tests">',
+      '  <testsuite name="pytest" errors="0" failures="0" skipped="1" tests="4" time="0.05">',
+      '    <testcase classname="tests.test_orders" name="test_valid" time="0.01" />',
+      '    <testcase classname="tests.test_orders.TestCheckout" name="test_total[usd]" time="0.01" />',
+      '    <testcase classname="pkg.test_auth" name="test_login" time="0.01" />',
+      '    <testcase classname="tests.test_orders" name="test_optional" time="0.00"><skipped type="pytest.skip" message="optional"/></testcase>',
+      "  </testsuite>",
+      "</testsuites>",
+    ].join("\n"));
+    expect(validXml.status, validXml.stderr).toBe(0);
+    expect(validXml.stdout).toContain("Verified 3 passing tests.");
+
+    // 2. Standalone <testsuite> root (without <testsuites>) with explicit file attribute also passes
+    const suiteOnlyXml = runPytestValidator([
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="3">',
+      '  <testcase classname="services.api.tests.test_orders" file="services/api/tests/test_orders.py" name="test_valid" />',
+      '  <testcase classname="services.api.tests.test_orders.TestCheckout" file="services/api/tests/test_orders.py" name="test_total[usd]" />',
+      '  <testcase classname="services.api.src.pkg.test_auth" file="services/api/src/pkg/test_auth.py" name="test_login" />',
+      "</testsuite>",
+    ].join("\n"));
+    expect(suiteOnlyXml.status, suiteOnlyXml.stderr).toBe(0);
+
+    // 3. Expected test marked skipped must fail even when total tests exist
+    const skippedExpected = runPytestValidator([
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="4">',
+      '  <testcase classname="tests.test_orders" name="test_valid"><skipped message="skip"/></testcase>',
+      '  <testcase classname="tests.test_orders.TestCheckout" name="test_total[usd]" />',
+      '  <testcase classname="pkg.test_auth" name="test_login" />',
+      '  <testcase classname="tests.test_orders" name="test_extra" />',
+      "</testsuite></testsuites>",
+    ].join("\n"));
+    expect(skippedExpected.status).toBe(1);
+
+    // 4. Collection/setup <error> rejects the run
+    const collectionError = runPytestValidator([
+      '<testsuites><testsuite name="pytest" errors="1" failures="0" tests="3">',
+      '  <testcase classname="tests.test_orders" name="test_valid" />',
+      '  <testcase classname="tests.test_orders.TestCheckout" name="test_total[usd]" />',
+      '  <testcase classname="pkg.test_auth" name="test_login" />',
+      '  <testcase classname="tests.test_broken" name="test_import"><error message="ImportError">boom</error></testcase>',
+      "</testsuite></testsuites>",
+    ].join("\n"));
+    expect(collectionError.status).toBe(1);
+
+    // 5. Wrong module classname rejects expected test even when function name matches
+    const wrongModule = runPytestValidator([
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" tests="3">',
+      '  <testcase classname="other.test_orders" name="test_valid" />',
+      '  <testcase classname="tests.test_orders.TestCheckout" name="test_total[usd]" />',
+      '  <testcase classname="pkg.test_auth" name="test_login" />',
+      "</testsuite></testsuites>",
+    ].join("\n"));
+    expect(wrongModule.status).toBe(1);
+  });
+
+  it("renders and validates go-test-json NDJSON guards across package hints, leaf subtest counting, skips, and exit codes", () => {
+    const root = mkdtempSync(join(tmpdir(), "go-test-json-guard-"));
+    tempPaths.push(root);
+    const write = (rel: string, content: string) => {
+      const full = join(root, rel);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+
+    write("go.mod", "module github.com/acme/orders\n\ngo 1.23\n");
+    write("internal/orders/orders.go", "package orders\nfunc Create() bool { return true }\n");
+    write("internal/orders/orders_test.go", [
+      "package orders",
+      'import "testing"',
+      "func TestCreateOrder(t *testing.T) {",
+      '    t.Run("valid", func(t *testing.T) {})',
+      '    t.Run("skipped", func(t *testing.T) { t.Skip("wip") })',
+      "}",
+      "func TestList(t *testing.T) {}",
+    ].join("\n"));
+
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+    git("init", "-b", "main");
+    git("add", ".");
+    git("-c", "user.name=F", "-c", "user.email=f@t", "-c", "commit.gpgsign=false", "commit", "-m", "go guard init");
+
+    const inventory = collectEvidence(root);
+    const goBrief = briefSchema.parse({
+      formatVersion: 3,
+      title: "Go Test Guard Fixture",
+      locale: "en",
+      overview: {
+        text: "Orders package verified by go test -json.",
+        status: "observed",
+        evidence: [{ path: "go.mod", startLine: 1, endLine: 3 }],
+      },
+      stack: [
+        {
+          text: "Go 1.23 module.",
+          status: "observed",
+          evidence: [{ path: "go.mod", startLine: 1, endLine: 3 }],
+        },
+      ],
+      localSetup: {
+        prerequisites: [],
+        steps: [
+          {
+            text: "Check go version.",
+            status: "observed",
+            evidence: [{ path: "go.mod", startLine: 1, endLine: 3 }],
+            cwd: ".",
+            command: "go version",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+          },
+        ],
+        blockers: [],
+      },
+      firstTask: {
+        title: "Verify orders Go tests",
+        goal: "Run go test -json guard cleanly.",
+        files: [
+          {
+            text: "Orders test file.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders_test.go", startLine: 3, endLine: 7 }],
+          },
+        ],
+        tests: [
+          {
+            id: "go_orders",
+            text: "Run orders Go test suite.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders_test.go", startLine: 3, endLine: 7 }],
+            cwd: ".",
+            command: "go test ./internal/orders",
+            riskLevel: "safe",
+            sideEffects: ["none"],
+            requiresConfirmation: false,
+            resultCheck: {
+              kind: "go-test-json",
+              minimumPassed: 2,
+              expectedTests: [
+                { path: "internal/orders/orders_test.go", fullName: "TestCreateOrder/valid" },
+                { path: "internal/orders/orders_test.go", fullName: "TestList" },
+              ],
+            },
+          },
+        ],
+        criteria: [
+          {
+            text: "CreateOrder/valid and List pass.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders_test.go", startLine: 3, endLine: 7 }],
+            verification: { kind: "tests", ids: ["go_orders"] },
+          },
+        ],
+        blockers: [],
+      },
+      components: [
+        {
+          id: "orders",
+          name: "Orders",
+          text: "Orders package.",
+          status: "observed",
+          evidence: [{ path: "internal/orders/orders.go", startLine: 1, endLine: 2 }],
+        },
+      ],
+      connections: [],
+      flow: {
+        name: "Order flow",
+        steps: [
+          {
+            from: "orders",
+            to: "orders",
+            text: "Creates order.",
+            status: "observed",
+            evidence: [{ path: "internal/orders/orders.go", startLine: 2, endLine: 2 }],
+          },
+        ],
+      },
+      rules: [],
+      openQuestions: [],
+    });
+
+    const outMd = join(root, "ONBOARDING.md");
+    const report = renderReport(root, inventory, goBrief, outMd, { strict: true });
+    expect(report).toContain('go test ./internal/orders -json > "$test_report" || go_status=$?');
+    expect(verifyFinalReport(root, inventory, goBrief, outMd, report, { strict: true })).toBeUndefined();
+
+    // Strict mode rejects missing expectedTests on go-test-json.
+    const noExpected = structuredClone(goBrief);
+    delete (noExpected.firstTask!.tests[0].resultCheck as { expectedTests?: unknown }).expectedTests;
+    expect(() => renderReport(root, inventory, noExpected, outMd, { strict: true }))
+      .toThrow(/Strict mode requires expectedTests for first-task test "go_orders" \(go-test-json\)/);
+
+    const guardMatch = report.match(
+      /node --input-type=commonjs - "\$test_report" (\d+) "\$go_status" ('[^']*'|[^\n]+) <<'CHECK_TEST_RESULTS'\n([\s\S]*?)\nCHECK_TEST_RESULTS/,
+    );
+    expect(guardMatch).not.toBeNull();
+    const minPassed = guardMatch![1];
+    const expectedJson = guardMatch![2].startsWith("'")
+      ? guardMatch![2].slice(1, -1).replaceAll("'\\''", "'")
+      : guardMatch![2];
+    const validatorScript = guardMatch![3];
+    expect(JSON.parse(expectedJson)[0].pkgHint).toBe("github.com/acme/orders/internal/orders");
+
+    const scratchDir = mkdtempSync(join(tmpdir(), "go-jsonl-scratch-"));
+    tempPaths.push(scratchDir);
+    const runGoValidator = (events: Array<Record<string, unknown>>, exitStatus = 0) => {
+      const jsonFile = join(scratchDir, `go-${Math.random().toString(16).slice(2)}.jsonl`);
+      writeFileSync(jsonFile, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+      return spawnSync(
+        process.execPath,
+        ["--input-type=commonjs", "-", jsonFile, minPassed, String(exitStatus), expectedJson],
+        { cwd: root, input: validatorScript, encoding: "utf8" },
+      );
+    };
+
+    const pkg = "github.com/acme/orders/internal/orders";
+
+    // 1. Valid NDJSON with parent suite + 2 passing leaf tests + 1 unrelated skipped subtest => leaf count is strictly 2!
+    const validRun = runGoValidator([
+      { Action: "start", Package: pkg },
+      { Action: "run", Package: pkg, Test: "TestCreateOrder" },
+      { Action: "run", Package: pkg, Test: "TestCreateOrder/valid" },
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder/valid" },
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder" },
+      { Action: "run", Package: pkg, Test: "TestList" },
+      { Action: "pass", Package: pkg, Test: "TestList" },
+      { Action: "run", Package: pkg, Test: "TestExtra" },
+      { Action: "skip", Package: pkg, Test: "TestExtra" },
+      { Action: "pass", Package: pkg },
+    ]);
+    expect(validRun.status, validRun.stderr).toBe(0);
+    expect(validRun.stdout).toContain("Verified 2 passing tests.");
+
+    // 2. Rejects when expected subtest was skipped
+    const skippedRun = runGoValidator([
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder/valid" },
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder" },
+      { Action: "skip", Package: pkg, Test: "TestList" },
+      { Action: "pass", Package: pkg, Test: "TestOther" },
+      { Action: "pass", Package: pkg },
+    ]);
+    expect(skippedRun.status).toBe(1);
+
+    // 3. Rejects wrong Go package even if Test names match
+    const wrongPkg = runGoValidator([
+      { Action: "pass", Package: "github.com/acme/orders/internal/other", Test: "TestCreateOrder/valid" },
+      { Action: "pass", Package: "github.com/acme/orders/internal/other", Test: "TestList" },
+      { Action: "pass", Package: "github.com/acme/orders/internal/other" },
+    ]);
+    expect(wrongPkg.status).toBe(1);
+
+    // 4. Rejects non-zero `go test` exit status even when matching tests emitted pass
+    const nonzeroExit = runGoValidator([
+      { Action: "output", Package: pkg, Output: "FAIL\tgithub.com/acme/orders/internal/broken [build failed]\n" },
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder/valid" },
+      { Action: "pass", Package: pkg, Test: "TestList" },
+    ], 1);
+    expect(nonzeroExit.status).toBe(1);
+
+    // 5. Rejects parent expectation when a subtest under that parent was skipped (Go emits pass for parent anyway)
+    const parentBrief = structuredClone(goBrief);
+    parentBrief.firstTask!.tests[0].resultCheck = {
+      kind: "go-test-json",
+      minimumPassed: 1,
+      expectedTests: [{ path: "internal/orders/orders_test.go", fullName: "TestCreateOrder" }],
+    };
+    const parentMd = join(scratchDir, "PARENT_ONBOARDING.md");
+    const parentReport = renderReport(root, inventory, parentBrief, parentMd, { strict: true });
+    const parentMatch = parentReport.match(
+      /node --input-type=commonjs - "\$test_report" (\d+) "\$go_status" ('[^']*'|[^\n]+) <<'CHECK_TEST_RESULTS'\n([\s\S]*?)\nCHECK_TEST_RESULTS/,
+    )!;
+    const parentExpectedJson = parentMatch[2].startsWith("'")
+      ? parentMatch[2].slice(1, -1).replaceAll("'\\''", "'")
+      : parentMatch[2];
+    const parentValidator = parentMatch[3];
+    const parentFile = join(scratchDir, "parent-skip.jsonl");
+    writeFileSync(parentFile, [
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder/valid" },
+      { Action: "skip", Package: pkg, Test: "TestCreateOrder/skipped" },
+      { Action: "pass", Package: pkg, Test: "TestCreateOrder" },
+      { Action: "pass", Package: pkg },
+    ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const parentSkipRun = spawnSync(
+      process.execPath,
+      ["--input-type=commonjs", "-", parentFile, parentMatch[1], "0", parentExpectedJson],
+      { cwd: root, input: parentValidator, encoding: "utf8" },
+    );
+    expect(parentSkipRun.status).toBe(1);
   });
 });

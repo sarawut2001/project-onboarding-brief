@@ -1,4 +1,6 @@
-import { relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, posix, relative, resolve, sep } from "node:path";
+import { parseGoMod } from "./discover-packages.js";
 import type { Brief } from "./schema.js";
 
 export type FirstTaskTest = NonNullable<Brief["firstTask"]>["tests"][number];
@@ -38,10 +40,7 @@ function formatJsonResultGuard(command: string, check: Extract<StructuredResultC
   const jest = check.kind === "jest-json";
   const runner = jest ? "Jest" : "Vitest";
   const reporterFlag = jest ? "--json" : "--reporter=json";
-  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
-    path: relative(cwd, resolve(root, path)).split(sep).join("/"),
-    fullName,
-  }));
+  const expectedTests = toCwdRelativeTests(check.expectedTests, root, cwd);
   const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
   return [
     "(",
@@ -85,13 +84,86 @@ function formatJsonResultGuard(command: string, check: Extract<StructuredResultC
   ].join("\n");
 }
 
-function formatBunJunitGuard(command: string, check: Extract<StructuredResultCheck, { kind: "bun-junit" }>, root: string, cwd: string): string {
-  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
+function toCwdRelativeTests(
+  expectedTests: Array<{ path: string; fullName: string }> | undefined,
+  root: string,
+  cwd: string,
+) {
+  return expectedTests?.map(({ path, fullName }) => ({
     path: relative(cwd, resolve(root, path)).split(sep).join("/"),
     fullName,
   }));
+}
+
+function findNearestAnchorDir(
+  root: string,
+  expectedPath: string,
+  markerFiles: readonly string[],
+): string | null {
+  const absDir = dirname(resolve(root, expectedPath));
+  const normalizedRoot = resolve(root);
+  let cursor = absDir;
+
+  while (true) {
+    if (markerFiles.some((name) => existsSync(resolve(cursor, name)))) {
+      return cursor;
+    }
+    if (cursor === normalizedRoot || dirname(cursor) === cursor) break;
+    const parent = dirname(cursor);
+    if (!parent.startsWith(normalizedRoot) && parent !== normalizedRoot) break;
+    cursor = parent;
+  }
+  return null;
+}
+
+function pytestModuleHintsForRelPath(relPath: string): string[] {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const mod = clean.replace(/\.py$/i, "");
+  const raw = [mod];
+  if (mod.endsWith("/__init__")) raw.push(mod.slice(0, -"/__init__".length));
+  const dots = raw.map((part) => part.split("/").filter(Boolean).join(".")).filter(Boolean);
+  const out = new Set(dots);
+  for (const d of dots) {
+    if (d.startsWith("src.")) out.add(d.slice(4));
+  }
+  return [...out];
+}
+
+function resolvePytestModuleHints(root: string, cwd: string, expectedPath: string): string[] {
+  const cwdRel = relative(cwd, resolve(root, expectedPath)).split(sep).join("/");
+  const hints = new Set<string>(pytestModuleHintsForRelPath(cwdRel));
+  const pytestAnchor = findNearestAnchorDir(root, expectedPath, [
+    "pyproject.toml",
+    "pytest.ini",
+    "setup.cfg",
+    "tox.ini",
+  ]);
+  if (pytestAnchor) {
+    const anchorRel = relative(pytestAnchor, resolve(root, expectedPath)).split(sep).join("/");
+    for (const h of pytestModuleHintsForRelPath(anchorRel)) hints.add(h);
+  }
+  return [...hints];
+}
+
+function formatJunitXmlGuard(
+  command: string,
+  check: Extract<StructuredResultCheck, { kind: "bun-junit" | "pytest-junit" }>,
+  root: string,
+  cwd: string,
+): string {
+  const mode = check.kind === "bun-junit" ? "bun" : "pytest";
+  const runnerLabel = mode === "bun" ? "Bun" : "Pytest";
+  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
+    path: relative(cwd, resolve(root, path)).split(sep).join("/"),
+    fullName,
+    ...(mode === "pytest" ? { modHints: resolvePytestModuleHints(root, cwd, path) } : {}),
+  }));
   const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
-  const invoke = `${appendNpmDashDashIfNeeded(command)} --reporter=junit --reporter-outfile="$test_report"`;
+  const baseCommand = appendNpmDashDashIfNeeded(command);
+  const invoke = mode === "bun"
+    ? `${baseCommand} --reporter=junit --reporter-outfile="$test_report"`
+    : `${baseCommand} --junitxml="$test_report"`;
+
   return [
     "(",
     "  test_report=$(mktemp) || exit 1",
@@ -99,11 +171,13 @@ function formatBunJunitGuard(command: string, check: Extract<StructuredResultChe
     `  ${invoke} &&`,
     `  node --input-type=commonjs - "$test_report" ${check.minimumPassed}${identityArgument} <<'CHECK_TEST_RESULTS'`,
     'const [file, minimum, expectedTestsJson] = process.argv.slice(2);',
+    `const mode = ${JSON.stringify(mode)};`,
+    `const runner = ${JSON.stringify(runnerLabel)};`,
     'let xml;',
     'try {',
     '  xml = require("node:fs").readFileSync(file, "utf8");',
     '} catch {',
-    '  console.error("Could not read Bun JUnit XML results.");',
+    '  console.error(`Could not read ${runner} JUnit XML results.`);',
     '  process.exit(1);',
     '}',
     'const decode = (s) => s.replace(/&#x([0-9a-fA-F]+);|&#(\\d+);|&(quot|apos|lt|gt|amp);/g, (_, hex, dec, name) => {',
@@ -135,8 +209,12 @@ function formatBunJunitGuard(command: string, check: Extract<StructuredResultChe
     '    continue;',
     '  }',
     '  if (m[1] === "testsuite") {',
+    '    const a = parseAttrs(m[2]);',
+    '    if (mode === "pytest") {',
+    '      hasRoot = true;',
+    '      if (Number(a.failures || 0) > 0 || Number(a.errors || 0) > 0) rootFailed = true;',
+    '    }',
     '    if (!m[0].endsWith("/>")) {',
-    '      const a = parseAttrs(m[2]);',
     '      suiteStack.push(a.line !== undefined ? a.name : null);',
     '    }',
     '    continue;',
@@ -154,19 +232,42 @@ function formatBunJunitGuard(command: string, check: Extract<StructuredResultChe
     '    const hasSkip = /<skipped(?=[\\s/>])/.test(body);',
     '    if (hasFail) rootFailed = true;',
     '    const suites = suiteStack.filter((s) => typeof s === "string" && s.length > 0);',
-    '    const fullName = a.name ? [...suites, a.name].join(" ") : "";',
-    '    cases.push({ file: a.file || "", fullName, status: hasFail ? "failed" : hasSkip ? "skipped" : "passed" });',
+    '    const fullName = mode === "bun" && a.name ? [...suites, a.name].join(" ") : (a.name || "");',
+    '    cases.push({ file: a.file || "", classname: a.classname || "", name: a.name || "", fullName, status: hasFail ? "failed" : hasSkip ? "skipped" : "passed" });',
     '  }',
     '}',
     'const passed = cases.filter((c) => c.status === "passed").length;',
     'if (!hasRoot || rootFailed || passed < Number(minimum)) {',
-    '  console.error(`Bun reported ${passed} passing tests. Expected at least ${minimum} and a successful run.`);',
+    '  console.error(`${runner} reported ${passed} passing tests. Expected at least ${minimum} and a successful run.`);',
     '  process.exit(1);',
     '}',
     ...(expectedTests ? [
       'const { resolve } = require("node:path");',
-      'const missing = JSON.parse(expectedTestsJson).filter(({ path, fullName }) =>',
-      '  !cases.some((c) => c.status === "passed" && c.file && resolve(c.file) === resolve(path) && c.fullName === fullName)',
+      'const matchesPytestCase = (c, relPath, expectedName, modHints) => {',
+      '  if (c.file && resolve(c.file) !== resolve(relPath)) return false;',
+      '  if (!c.file && !c.classname) return false;',
+      '  let classPartsList = [];',
+      '  if (c.classname) {',
+      '    for (const mod of modHints || []) {',
+      '      if (c.classname === mod) classPartsList.push([]);',
+      '      else if (c.classname.startsWith(mod + ".")) classPartsList.push(c.classname.slice(mod.length + 1).split(".").filter(Boolean));',
+      '    }',
+      '    if (classPartsList.length === 0) return false;',
+      '  } else {',
+      '    classPartsList.push([]);',
+      '  }',
+      '  for (const parts of classPartsList) {',
+      '    const seq = [...parts, c.name].filter(Boolean);',
+      '    if (seq.join(" ") === expectedName || seq.join("::") === expectedName || seq.join(".") === expectedName) return true;',
+      '  }',
+      '  return false;',
+      '};',
+      'const missing = JSON.parse(expectedTestsJson).filter(({ path, fullName, modHints }) =>',
+      '  !cases.some((c) => {',
+      '    if (c.status !== "passed") return false;',
+      '    if (mode === "bun") return Boolean(c.file) && resolve(c.file) === resolve(path) && c.fullName === fullName;',
+      '    return matchesPytestCase(c, path, fullName, modHints);',
+      '  })',
       ');',
       'if (missing.length) {',
       '  for (const { path, fullName } of missing) {',
@@ -181,6 +282,119 @@ function formatBunJunitGuard(command: string, check: Extract<StructuredResultChe
   ].join("\n");
 }
 
+function resolveExpectedGoPackageHint(root: string, expectedPath: string): string | null {
+  const anchorDir = findNearestAnchorDir(root, expectedPath, ["go.mod"]);
+  if (!anchorDir) return null;
+  try {
+    const { name } = parseGoMod(readFileSync(resolve(anchorDir, "go.mod"), "utf8"));
+    if (name) {
+      const relDir = relative(anchorDir, dirname(resolve(root, expectedPath))).split(sep).join("/");
+      return !relDir || relDir === "." ? name : `${name}/${relDir}`;
+    }
+  } catch {
+    // Ignore unreadable go.mod cleanly.
+  }
+  return null;
+}
+
+function formatGoTestJsonGuard(
+  command: string,
+  check: Extract<StructuredResultCheck, { kind: "go-test-json" }>,
+  root: string,
+  cwd: string,
+): string {
+  const expectedTests = check.expectedTests?.map(({ path, fullName }) => {
+    const relPath = relative(cwd, resolve(root, path)).split(sep).join("/");
+    const dirRel = posix.dirname(relPath);
+    return {
+      path: relPath,
+      dirRel: dirRel === "." ? "" : dirRel,
+      pkgHint: resolveExpectedGoPackageHint(root, path),
+      fullName,
+    };
+  });
+  const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
+  const invoke = `${appendNpmDashDashIfNeeded(command)} -json`;
+
+  return [
+    "(",
+    "  test_report=$(mktemp) || exit 1",
+    "  trap 'rm -f \"$test_report\"' 0",
+    "  go_status=0",
+    `  ${invoke} > "$test_report" || go_status=$?`,
+    `  node --input-type=commonjs - "$test_report" ${check.minimumPassed} "$go_status"${identityArgument} <<'CHECK_TEST_RESULTS'`,
+    'const [file, minimum, goStatusRaw, expectedTestsJson] = process.argv.slice(2);',
+    'const goStatus = Number(goStatusRaw);',
+    'let raw;',
+    'try {',
+    '  raw = require("node:fs").readFileSync(file, "utf8");',
+    '} catch {',
+    '  console.error("Could not read go test -json output.");',
+    '  process.exit(1);',
+    '}',
+    'const lines = raw.split(/\\r?\\n/).filter(Boolean);',
+    'const statuses = new Map();',
+    'const outputs = [];',
+    'let anyFail = false;',
+    'for (const line of lines) {',
+    '  let evt;',
+    '  try {',
+    '    evt = JSON.parse(line);',
+    '  } catch {',
+    '    console.error("Could not parse go test -json event line.");',
+    '    process.exit(1);',
+    '  }',
+    '  if (evt.Action === "output" && typeof evt.Output === "string") {',
+    '    if (outputs.length < 200) outputs.push(evt.Output);',
+    '    continue;',
+    '  }',
+    '  if (evt.Action === "fail") anyFail = true;',
+    '  if (typeof evt.Test === "string" && evt.Test.length > 0 && (evt.Action === "pass" || evt.Action === "fail" || evt.Action === "skip")) {',
+    '    const pkg = typeof evt.Package === "string" ? evt.Package : "";',
+    '    statuses.set(`${pkg}\\0${evt.Test}`, { pkg, name: evt.Test, status: evt.Action });',
+    '  }',
+    '}',
+    'const allCases = [...statuses.values()];',
+    'const hasChild = (pkg, name) => allCases.some((other) => other.pkg === pkg && other.name.startsWith(name + "/"));',
+    'const leafPassed = allCases.filter((c) => c.status === "pass" && !hasChild(c.pkg, c.name)).length;',
+    'if (goStatus !== 0 || anyFail || allCases.length === 0 || leafPassed < Number(minimum)) {',
+    '  if (outputs.length) process.stdout.write(outputs.join(""));',
+    '  console.error(`go test reported ${leafPassed} passing leaf tests (exit ${goStatus}). Expected at least ${minimum} passing and 0 failures.`);',
+    '  process.exit(1);',
+    '}',
+    ...(expectedTests ? [
+      'const pkgMatches = (pkg, dirRel, pkgHint) => {',
+      '  if (pkgHint) return pkg === pkgHint;',
+      '  if (!dirRel) return pkg === "command-line-arguments" || pkg.length > 0;',
+      '  return pkg === dirRel || pkg.endsWith("/" + dirRel);',
+      '};',
+      'const matchesExpectedName = (caseName, expectedName) => {',
+      '  if (caseName === expectedName) return true;',
+      '  if (expectedName.includes(" ")) {',
+      '    if (caseName === expectedName.replaceAll(" ", "/") || caseName === expectedName.replace(" ", "/")) return true;',
+      '  }',
+      '  return false;',
+      '};',
+      'const missing = JSON.parse(expectedTestsJson).filter(({ dirRel, pkgHint, fullName }) =>',
+      '  !allCases.some((c) => {',
+      '    if (c.status !== "pass" || !pkgMatches(c.pkg, dirRel, pkgHint)) return false;',
+      '    if (!matchesExpectedName(c.name, fullName)) return false;',
+      '    return !allCases.some((child) => child.pkg === c.pkg && child.name.startsWith(c.name + "/") && child.status !== "pass");',
+      '  })',
+      ');',
+      'if (missing.length) {',
+      '  for (const { path, fullName } of missing) {',
+      '    console.error(`Expected test did not pass in ${path}: ${fullName}`);',
+      '  }',
+      '  process.exit(1);',
+      '}',
+    ] : []),
+    'console.log(`Verified ${leafPassed} passing tests.`);',
+    "CHECK_TEST_RESULTS",
+    ")",
+  ].join("\n");
+}
+
 function formatNodeTestGuard(input: {
   command: string;
   rawCommand: FirstTaskTest["command"];
@@ -190,10 +404,7 @@ function formatNodeTestGuard(input: {
   cwd: string;
 }): string {
   const { command, rawCommand, resolvedScriptBodies, check, root, cwd } = input;
-  const expectedTests = check.expectedTests?.map(({ path, fullName }) => ({
-    path: relative(cwd, resolve(root, path)).split(sep).join("/"),
-    fullName,
-  }));
+  const expectedTests = toCwdRelativeTests(check.expectedTests, root, cwd);
   const identityArgument = expectedTests ? ` ${shellArgument(JSON.stringify(expectedTests))}` : "";
 
   const canInsertBeforeArgs = (() => {
@@ -330,8 +541,11 @@ export function buildStructuredTestGuard(input: {
   if (check.kind === "jest-json" || check.kind === "vitest-json") {
     return formatJsonResultGuard(input.command, check, input.root, input.cwd);
   }
-  if (check.kind === "bun-junit") {
-    return formatBunJunitGuard(input.command, check, input.root, input.cwd);
+  if (check.kind === "bun-junit" || check.kind === "pytest-junit") {
+    return formatJunitXmlGuard(input.command, check, input.root, input.cwd);
+  }
+  if (check.kind === "go-test-json") {
+    return formatGoTestJsonGuard(input.command, check, input.root, input.cwd);
   }
   return formatNodeTestGuard({ ...input, check });
 }
