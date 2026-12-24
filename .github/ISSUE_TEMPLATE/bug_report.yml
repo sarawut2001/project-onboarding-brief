@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a collector, renderer, strict check, freshness, or test guard bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please avoid pasting private credentials or `.env` values.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: POB Version / Commit SHA
+      placeholder: "e.g., v0.5.0 or 3048b5f"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment (OS, Node version, AI Agent)
+      placeholder: "e.g., macOS 15, Node v22.17.1, Codex CLI / Claude Code"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps / Command
+      description: Command run (for example `npm run collect`, `npm run report -- --check --strict`, `npm run freshness`) and error output.
+      render: shell
+    validations:
+      required: true

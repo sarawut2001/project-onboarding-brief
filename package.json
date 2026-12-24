@@ -1,8 +1,31 @@
 {
   "name": "project-onboarding-brief",
   "version": "0.5.0",
+  "description": "Verified developer onboarding skill and CLI with SHA-256 line citations, zero-skip test guards, command safety checks, and Git-aware freshness.",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "homepage": "https://github.com/sarawut2001/project-onboarding-brief#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sarawut2001/project-onboarding-brief.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sarawut2001/project-onboarding-brief/issues"
+  },
+  "keywords": [
+    "agent-skills",
+    "developer-onboarding",
+    "ai-agents",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "static-analysis",
+    "living-documentation",
+    "typescript",
+    "python",
+    "golang"
+  ],
   "engines": {
     "node": ">=22.12.0"
   },

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="390" viewBox="0 0 840 390" fill="none">
+  <style>
+    .t { font: 500 12.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #E2E8F0; }
+    .dim { fill: #94A3B8; }
+    .cmd { fill: #38BDF8; font-weight: 700; }
+    .ok { fill: #34D399; font-weight: 700; }
+    .warn { fill: #FBBF24; font-weight: 700; }
+    .hdr { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #94A3B8; }
+  </style>
+  <rect width="840" height="390" rx="14" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+  <rect width="840" height="38" rx="14" fill="#111827"/>
+  <rect y="24" width="840" height="14" fill="#111827"/>
+  <circle cx="24" cy="19" r="6" fill="#EF4444"/>
+  <circle cx="44" cy="19" r="6" fill="#F59E0B"/>
+  <circle cx="64" cy="19" r="6" fill="#10B981"/>
+  <text x="90" y="23" class="hdr">project-onboarding-brief — verified offline demo &amp; strict guard check</text>
+
+  <text x="26" y="72" class="t"><tspan class="ok">$</tspan> <tspan class="cmd">npm run demo</tspan></text>
+  <text x="26" y="96" class="t dim">&gt; tsc -p tsconfig.json &amp;&amp; node dist/scripts/collect-repo.js examples/order-platform out/evidence.json</text>
+  <text x="26" y="120" class="t"><tspan class="ok">Collected 10 files and 14 imports to out/evidence.json</tspan></text>
+  <text x="26" y="144" class="t"><tspan class="ok">Wrote onboarding report to out/ONBOARDING.md</tspan></text>
+
+  <text x="26" y="180" class="t"><tspan class="ok">$</tspan> <tspan class="cmd">npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --check --strict</tspan></text>
+  <text x="26" y="204" class="t"><tspan class="ok">Verified snapshot header, setup links, and test guards in out/ONBOARDING.md</tspan></text>
+
+  <text x="26" y="240" class="t"><tspan class="ok">$</tspan> <tspan class="cmd">npm run freshness -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --fail-on-stale</tspan></text>
+  <text x="26" y="264" class="t"><tspan class="ok">Freshness (brief): FRESH</tspan></text>
+  <text x="26" y="288" class="t dim">Citations: 48 fresh, 0 shifted, 0 stale | Stale commands: 0 | Structural changes: 0</text>
+
+  <text x="26" y="324" class="t"><tspan class="ok">$</tspan> <tspan class="cmd">npm run test -- examples/order-platform/src/checkout.test.ts</tspan> <tspan class="dim">(guarded zero-skip Vitest check)</tspan></text>
+  <text x="26" y="348" class="t"><tspan class="ok">Verified 2 passing tests.</tspan> <tspan class="warn">(exit 1 automatically if skipped or wrong test file ran)</tspan></text>
+</svg>

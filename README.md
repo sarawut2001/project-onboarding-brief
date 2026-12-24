@@ -1,98 +1,205 @@
-# project-onboarding-brief
+<div align="center">
 
-An Agent Skill that helps a new developer understand an unfamiliar project, run it locally, and get started on a first task.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/branding/logo-light.svg" />
+  <img src="assets/branding/logo-light.svg" alt="Project Onboarding Brief logo" width="84" height="84" />
+</picture>
 
-## What v0.5.0 gives you
+# Project Onboarding Brief
 
-- **Polyglot project discovery (Python & Go alongside JS/TS)**: Discovers `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`, and `go.mod` workspaces, extracts Python functions/classes and FastAPI/Flask/Django routes as well as Go types/functions and `net/http`/`gin`/`chi`/`echo`/`fiber` routes, and maps Python/Go test files (`*test*.py`, `*_test.go`) cleanly alongside JavaScript/TypeScript.
-- **Structured test guards across Jest, Vitest, Bun (`bun-junit`), Node (`node-test`), Python (`pytest-junit`), and Go (`go-test-json`)**: Enforces `expectedTests` file paths and hierarchical `describe` case names or class/function names (`pytest` JUnit XML `classname` + `name`; `go test -json` package + `Test` events with zero-skip enforcement) across all six runners, verified live in `python:3.12-slim` (`pytest 9.2.0`) and `golang:1.23-alpine` (`go 1.23.12`).
-- **Task-level E2E Time-to-First-Diff benchmark (`v0.5.0`)**: Extends doc-only grading with two-stage developer execution ([protocol](benchmarks/task-v050.md), [results](benchmarks/eval-v050-results.md)), showing fastest time to first valid edit (`21.09 s` on NestJS, `34.02 s` on `go-orders`) and `100%` held-out test pass across tested arms.
-- **Safe section-level Markdown merge (`npm run refresh`)**: Preserves manual `#` title tweaks, edited non-conflicting prose, and custom `##` team sections—patching only shifted inline citation links when generated commands/guards are unchanged, while still blocking overwrite via `mergeConflicts` if manual edits collide with updated guards/commands unless `--force` is passed.
-- **Package script body diffs (`changedScripts`)**: Tracks modifications inside `package.json` `scripts` (`before -> after`) across commits while staying backward compatible with `v0.3.0`/`v0.4.0` `evidence.json` files.
-- **Living documentation & drift auditing (`npm run freshness`)**: Compares `evidence.json` + `brief.json` (or standalone `ONBOARDING.md` via `--markdown`) against `git diff -U0 -M` and the working tree, failing CI cleanly via `--fail-on-stale` and applying byte-verified shifts + 0-hunk `git mv` test renames via `npm run refresh`.
-- **Equivalence-verified incremental collection (`--base`) & core v0.3.0/v0.4.0 capabilities**: Reuses unchanged TypeScript/JavaScript AST entries cleanly, extracts cross-boundary `httpBoundaries` and multi-runtime `packages[]`, enforces `safe`/`caution`/`destructive` operational risk metadata, and validates final guides with `--check --strict`.
+**Verified developer onboarding that evolves with your codebase.**
 
-## Install from GitHub
+[![CI](https://github.com/sarawut2001/project-onboarding-brief/actions/workflows/ci.yml/badge.svg)](https://github.com/sarawut2001/project-onboarding-brief/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.5.0-10b981)](CHANGELOG.md)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.12-339933)](package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-You need Codex, Git, and Node.js 22.12 or newer. Run these commands in a terminal on macOS, Linux, or Git Bash on Windows.
+[Quick Start](#quick-start) · [Example Output](#example-output) · [How It Works](#how-it-works) · [Supported Stack](#supported-stack) · [Benchmarks](#benchmarks) · [Docs](#documentation)
+
+</div>
+
+---
+
+AI agents can write onboarding docs fast—until a line citation drifts by ten lines, a suggested test filter passes after skipping every case, or a database command runs without warning.
+
+**Project Onboarding Brief (POB)** pairs a concise agent skill ([`SKILL.md`](SKILL.md)) with a deterministic static analyzer and strict report verifier (`Node.js` + `ts-morph` + `zod`). Every generated `ONBOARDING.md` ships with **SHA-256 line-verified citations**, **non-skipping executable test guards**, **command safety tags**, and **Git-aware drift maintenance**.
+
+## Why Project Onboarding Brief?
+
+| Failure mode in typical AI guides | How POB prevents it mechanically |
+| :--- | :--- |
+| **Hallucinated paths & drifted line ranges** | `render-report --strict` hashes every cited slice against `evidence.json` and rejects mismatched lines |
+| **Test commands that pass with 0 intended tests** | Embeds runner-specific shell guards asserting repo-relative paths and exact `fullName` cases (`exit 1` on skip or wrong suite) |
+| **Unflagged database, reset, or write mutations** | Requires `riskLevel` & `sideEffects` tags under `--strict` for migrations, resets, deploys, and `--write`/`--fix` scripts |
+| **Docs silently rot after the next commit** | `freshness` audits `git diff -U0 -M` and working-tree state; `refresh` heals shifted citations while preserving custom prose |
+
+## Quick Start
+
+### 1. Run the offline demo (no API key required)
+
+```sh
+git clone https://github.com/sarawut2001/project-onboarding-brief.git
+cd project-onboarding-brief
+npm ci && npm run demo
+npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --check --strict
+npm run freshness -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md --fail-on-stale
+```
+
+<p align="center">
+  <img src="assets/demos/pob-cli-demo.svg" alt="POB offline demo, strict check, and freshness terminal output" width="100%" />
+</p>
+
+### 2. Install for your AI coding agent
+
+<details open>
+<summary><strong>Codex CLI & Codex Desktop</strong> (<code>~/.agents/skills</code> · Verified)</summary>
 
 ```sh
 mkdir -p "$HOME/.agents/skills" &&
 git clone https://github.com/sarawut2001/project-onboarding-brief.git \
   "$HOME/.agents/skills/project-onboarding-brief" &&
 cd "$HOME/.agents/skills/project-onboarding-brief" &&
-npm ci &&
-npm run build
+npm ci && npm run build
 ```
 
-Codex discovers skills in `~/.agents/skills` across local projects. Restart Codex if the skill does not appear. [Codex skill discovery](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
+Invoke with `@project-onboarding-brief` in Codex Desktop or `$project-onboarding-brief` in Codex CLI.
 
-To update an unmodified installation that you cloned from GitHub, run these commands.
+> I just joined this project. Give me a short overview, show how to run it locally, and suggest a first task with the files and tests to start from. Cite the code and setup instructions, and save `ONBOARDING.md` outside the project checkout.
+
+</details>
+
+<details>
+<summary><strong>Claude Code</strong> (<code>~/.claude/skills</code> · Compatible via <code>SKILL.md</code>)</summary>
+
+```sh
+mkdir -p "$HOME/.claude/skills" &&
+git clone https://github.com/sarawut2001/project-onboarding-brief.git \
+  "$HOME/.claude/skills/project-onboarding-brief" &&
+cd "$HOME/.claude/skills/project-onboarding-brief" &&
+npm ci && npm run build
+```
+
+</details>
+
+<details>
+<summary><strong>Antigravity</strong> (workspace <code>.agents/skills</code>)</summary>
+
+```sh
+mkdir -p .agents/skills &&
+git clone https://github.com/sarawut2001/project-onboarding-brief.git \
+  .agents/skills/project-onboarding-brief &&
+cd .agents/skills/project-onboarding-brief &&
+npm ci && npm run build
+```
+
+</details>
+
+<details>
+<summary><strong>Skills CLI (<code>npx skills</code>) · Updating · Troubleshooting</strong></summary>
+
+`SKILL.md` follows the [Agent Skills](https://agentskills.io/) layout. Because `dist/` and `node_modules/` are not committed to Git, run `npm ci && npm run build` inside the installed skill folder after `npx skills add sarawut2001/project-onboarding-brief`.
+
+To update an existing installation:
 
 ```sh
 cd "$HOME/.agents/skills/project-onboarding-brief" &&
-git pull --ff-only &&
-npm ci &&
-npm run build
+git pull --ff-only && npm ci && npm run build
 ```
 
-## Use in Codex
+See [docs/installation.md](docs/installation.md) for uninstall steps and troubleshooting.
 
-1. Open the Git repository you want to analyze. For an Nx monorepo, open the workspace root so the collector can read shared TypeScript configs and follow imports between apps and libraries.
-2. In the desktop app, type `@` in the composer and select `project-onboarding-brief`. In the Codex CLI or IDE extension, type `$project-onboarding-brief` or select it from `/skills`. [Invoking Codex skills](https://learn.chatgpt.com/docs/build-skills#how-chatgpt-and-codex-use-skills)
-3. Ask for a getting-started guide. Name a workflow or ticket if you have one, and tell Codex where to save the guide.
+</details>
 
-> I just joined this project. Give me a short overview, show how to run it locally, and suggest a first task with the files and tests to start from. Trace checkout if it fits this repo, and cite the code and setup instructions. Save `ONBOARDING.md` in an output directory outside the project checkout.
+## Example Output
 
-## Try the demo
+> Browse a complete generated brief directly on GitHub: [Order Platform Onboarding Guide](docs/examples/order-platform-onboarding.md) · [Checked-in Input Brief](examples/order-platform-brief.json)
 
-Run the demo from the installed skill directory.
-
-```sh
-cd "$HOME/.agents/skills/project-onboarding-brief" &&
-npm run demo &&
-npm run report -- examples/order-platform out/evidence.json \
-  examples/order-platform-brief.json out/ONBOARDING.md --check --strict
+```text
+out/
+├── evidence.json    # Git snapshot, packages[], httpBoundaries, AST imports/declarations, SHA-256 file digests
+├── brief.json       # Structured claims (formatVersion: 3), setup requirements, risk metadata, firstTask criteria
+└── ONBOARDING.md    # Developer guide verified line-by-line and guard-checked via `--check --strict`
 ```
 
-The demo analyzes [the sample order project](examples/order-platform/README.md) and uses a [checked-in brief input](examples/order-platform-brief.json), so you can run it without an agent or an API key.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/demos/report-preview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/demos/report-preview-light.png" />
+    <img src="assets/demos/report-preview-light.png" alt="Rendered ONBOARDING.md preview with strict verification badge" width="100%" />
+  </picture>
+</p>
 
-- Open `out/ONBOARDING.md` to see the Git commit SHA, local commands, and a first task about an unpaid order. Its acceptance criterion links to the Vitest command that checks the file and the two expected case names.
-- Open `out/evidence.json` to see the files and source references collected for the guide.
+## How It Works
 
-To verify the focused test, copy the whole shell block under **Existing tests you can run now** and run it from the skill directory. It returns exit code `0` when both expected cases pass and `1` when a different suite passes or a name filter skips both. To exercise all three outcomes and report integrity checks locally, run `node tests/check-demo-test-command.mjs` and `node tests/check-demo-report-integrity.mjs` after the demo. To run the sample checkout and fulfillment flow after building, use `node dist/examples/order-platform/src/demo.js`.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/diagrams/architecture-light.svg" />
+    <img src="assets/diagrams/architecture-light.svg" alt="POB architecture: collect, strict report verification, and Git-aware freshness" width="100%" />
+  </picture>
+</p>
 
-## Run the scripts directly
+1. **Collect (`npm run collect`)**: Static read-only indexer scanning Git-tracked files and unignored additions without running target code. Keeps `.env*` secrets excluded and supports `--base <old-evidence.json>` incremental reuse plus `--no-js` / `--no-py` / `--no-go`.
+2. **Author (`SKILL.md` + `references/report-format.md`)**: Agent translates verified inventory into `brief.json` (`formatVersion: 3`) with `observed` vs `inferred` claims, setup prerequisites, HTTP boundary journeys, command risk tags, and targeted tests.
+3. **Render & Guard (`npm run report --strict --check`)**: Validates every cited slice digest, blocks unlabeled high-risk commands, embeds non-skipping shell test guards, and checks final Markdown integrity after manual edits.
+4. **Maintain (`npm run freshness` / `npm run refresh`)**: Audits drift against `git diff -U0 -M` (and standalone Markdown via `--markdown`), enforces `--fail-on-stale` in CI, heals shifted line citations and 0-hunk `git mv` test renames, detects `package.json` `changedScripts` diffs, and performs section-level merges preserving manual `##` sections.
 
-```sh
-npm run build
-npm run collect -- /path/to/repo out/evidence.json
-npm run collect -- /path/to/repo out/evidence.new.json --base out/evidence.json
-npm run report -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --strict
-npm run report -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --check --strict
-npm run freshness -- /path/to/repo out/evidence.json /path/to/brief.json out/ONBOARDING.md --fail-on-stale
-npm run freshness -- --markdown /path/to/repo out/ONBOARDING.md --fail-on-stale
-npm run refresh -- /path/to/repo out/evidence.json /path/to/brief.json out/evidence.new.json out/brief.new.json --output out/ONBOARDING.md --strict
-```
+## Supported Stack
 
-Run these commands from the skill directory. Use [SKILL.md](SKILL.md) with an agent to inspect the inventory, verify claims against source, and author `brief.json` using [the report format](references/report-format.md).
+| Ecosystem | Manifests & Lockfiles | Code & HTTP Boundary Extraction | Test Guard (`resultCheck`) |
+| :--- | :--- | :--- | :--- |
+| **TypeScript / JavaScript** | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb` | ES `import`, `require()`, `tsconfig` aliases, Angular/Next/Vite proxies, NestJS, Elysia, Express, Fastify, Hono, Next App Router | `jest-json`, `vitest-json`, `bun-junit`, `node-test` |
+| **Python** | `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.py`, `setup.cfg`, `uv.lock`, `poetry.lock`, `Pipfile.lock` | Functions/classes, imports, FastAPI, Flask, Django routes | `pytest-junit` (JUnit XML class/name check) |
+| **Go** | `go.mod`, `go.work`, `go.sum` | Types/functions, internal imports, `net/http`, Gin, Echo, Fiber, Chi | `go-test-json` (NDJSON leaf subtest check) |
+| **Other runners** | Any Git repository | File digests and source line citations | `summary` manual verification check |
 
-Pass `--strict` to require `formatVersion: 3`, named cases for Jest, Vitest, Bun (`bun-junit`), Node (`node-test`), Python (`pytest-junit`), and Go (`go-test-json`) checks, matching test-file evidence for linked acceptance criteria, and safety metadata (`riskLevel`/`sideEffects`) on high-risk commands such as database migrations/setup, destructive resets, deployments, or `--write`/`--fix` file mutations. Pass `--no-js`, `--no-py`, or `--no-go` to `npm run collect` to exclude specific language analyzers. Run `--check` after the last Markdown edit. It checks the snapshot header, setup preparation links and anchors, generated command safety warnings, and the generated shell guard at its test anchor. It exits with `1` when a required part is missing or a guard has changed.
+## Benchmarks
 
-The collector indexes Git-tracked files and unignored additions in the requested scope. It records the local snapshot, package/lockfile summary (`packageManagers`, `packages`), cross-boundary HTTP hints (`httpBoundaries`), TypeScript and JavaScript declarations and static `import`/`require()` edges, and metadata for selected docs, manifests and lockfiles (`package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`), workspace/runtime/runner configs (such as `.nvmrc`, `bunfig.toml`, `nx.json`, `project.json`, `proxy.conf.json`, `angular.json`, `nest-cli.json`, `pnpm-workspace.yaml`, `Makefile`, `jest.config.*`, `jest.preset.*`, `vitest.config.*`, `next.config.*`, `playwright.config.*`, `vite.config.*`, `drizzle.config.*`, `eslint.config.*`), safe environment templates (`.env.example`, `.env.sample`, `.env.template`), and SQL/Prisma files while keeping real `.env*` secret files excluded. Test files include names such as `app.e2e-spec.ts` and `*.test.js`. It also records line counts and hashes for HTML templates, CSV fixtures, and shell scripts ending in `.sh`, `.bash`, `.zsh`, or `.ksh` so reports can cite them. Binary/oversized lockfiles (>256 KiB) and symlinks are omitted from file digests while non-symlink lockfiles remain reflected in `packages`. The collector reads source without running project code.
+POB separates **document/guard integrity**, **collector scaling**, and **two-stage end-to-end execution** (`Stage 1` static guide -> `Stage 2` blinded developer first task):
 
-Static import targets are resolved within the collected TypeScript and JavaScript files. For aliases, the collector uses TypeScript's `paths`, `baseUrl`, and `extends` handling with `allowJs: true`. It checks the closest Nx `tsconfig.app.json`, `tsconfig.lib.json`, or test config that includes a file, with nearby `tsconfig.json` and `tsconfig.base.json` as fallbacks. Analyze from the workspace root to include shared configs and cross-project targets. Dynamic imports, sources outside the scope, and runtime resolution are outside this index.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/v050-time-to-first-diff-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/benchmarks/v050-time-to-first-diff-light.svg" />
+    <img src="assets/benchmarks/v050-time-to-first-diff-light.svg" alt="v0.5.0 Stage 2 Time to First Diff comparison across NestJS and Go" width="100%" />
+  </picture>
+</p>
 
-## Benchmark report quality
+| Study | Model / Target | Key Observed Outcome | Protocol & Report |
+| :--- | :--- | :--- | :--- |
+| **Two-Stage Time to First Diff (`v0.5.0`)** | GPT-6.2 Sol (`medium`), `N=1` per cell (`NestJS` + `go-orders`) | **100% (6/6)** held-out pass; fastest Time to First Edit (`21.09s` Nest, `34.02s` Go vs `22.94s`/`37.01s` baseline); `0` pre-edit guide failures | [Protocol](benchmarks/task-v050.md) · [Results](benchmarks/eval-v050-results.md) |
+| **Live Container Guards & Polyglot Collector (`v0.5.0`)** | `python:3.12-slim` (`pytest 9.2.0`), `golang:1.23-alpine` (`go 1.23.12`), `pallets/flask` (`49943b5a`) | Passed real test suites (`exit 0`) and rejected skips/missing cases (`exit 1`); indexed 126 files / 22 Flask routes in `pallets/flask` (`1.32 s`) | [v0.5.0 Results](benchmarks/eval-v050-results.md) |
+| **Incremental AST & Freshness (`v0.4.x`)** | `Ghostfolio` (1,455 files), `js-express-app`, private TS/Bun monorepo | `100%` bit-identical `--base` evidence vs full scan (`6.0x` clean / `5.4x` multi-leaf collector speedup on Ghostfolio); live `bun-junit` & `node-test` guards | [v0.4.x Results](benchmarks/freshness-v040-results.md) |
+| **Discovery & Integrity (`v0.2.4`–`v0.3.0`)** | `NestJS` & `Ghostfolio` (`N=3` market; `v0.2.5` adversarial checks) | First-attempt strict renders improved **`0/6` → `5/6`**; **`4/4`** adversarial guard/citation mutations rejected; HTTP boundary chains verified | [v0.2.4](benchmarks/market-v024-results.md) · [v0.2.5](benchmarks/integrity-v025-results.md) · [v0.3.0](benchmarks/discovery-v030-results.md) |
 
-[GitHub Actions CI](.github/workflows/ci.yml) builds the skill, runs the tests, checks the demo report in strict mode, enforces freshness gates (`--fail-on-stale` for both brief and `--markdown` modes), exercises all three test outcomes, and runs the report integrity, command safety, `node-test` guard, script-body diff, and section-merge checks on pushes and pull requests.
+> **Scope & methodology notes:** Stage 1 static collection + `--strict` checks add upfront authoring time (`111–139 s` vs `60–79 s` for unverified skill guides on small repos). Incremental speedups measure AST indexing time (`collect`), not total developer wall time. Single-round (`N=1`) E2E measurements demonstrate viability; full token counts, caveats, and post-edit failure logs are reported transparently in [benchmarks/eval-v050-results.md](benchmarks/eval-v050-results.md).
 
-- **v0.4.0–v0.4.1 Living Documentation, Runner Guards, Merge & Diff Verification**: Across real historical commits in eOffice-v2 (`10c24bbd` → `079e0fc5` → `cf6bd8a6` → `9f7fa96d` / `6fb061c0`), a 1,455-file Ghostfolio clone, and the JS Express fixture, v0.4.x delivered `100%` bit-identical `--base` incremental collection (up to `6.0x` clean / `5.4x` multi-leaf speedup on Ghostfolio and `2.1x` on a 13-file eOffice-v2 commit), applied byte-verified shifts (`README.md` `+20`/`+38`, `backend/src/app.ts` `+2`/`+4`, `apps/api/src/main.ts` `+2`, 0-hunk JS/TS test renames), enforced live `bun-junit` (`5` passing checks on eOffice-v2) and `node-test` (`NODE_OPTIONS` + CLI pre-positional) guards, detected exact `changedScripts` content diffs, and safely merged custom Markdown sections while blocking conflicting edits. See the [v0.4.x verification results](benchmarks/freshness-v040-results.md).
-- **v0.3.0 Discovery, Boundary & Safety Verification**: Across eOffice-v2, Ghostfolio, Nest TypeScript Starter, and a CommonJS/ESM Express JavaScript fixture, v0.3.0 discovered package-manager/subproject structure (`bun.lock`, `pnpm-lock.yaml`, standalone vs workspace packages), indexed JS sources and `require()` edges, extracted proxy/rewrite -> prefix -> route -> client HTTP chains with verified citations, and blocked unlabeled high-risk commands (`db:setup`, `database:migrate`, `deploy`, `db:push`) and stripped safety warnings (`0` false positives on read-only checks). See the [v0.3.0 verification results](benchmarks/discovery-v030-results.md).
-- **v0.2.5 Integrity & Historical Studies**: On Nest TypeScript Starter (Codex CLI) and Ghostfolio (separate Gemini verification), v0.2.5 rejected all four adversarial integrity mutations (`missing_expected_tests`, wrong criterion test citation, removed shell guard, and weakened `process.exit` guard) that v0.2.4 accepted, while rejecting wrong-suite execution (`exit 1`) and preserving first-attempt strict renders. See the [v0.2.5 integrity verification results](benchmarks/integrity-v025-results.md), [v0.2.4 benchmark results](benchmarks/market-v024-results.md) (where v0.2.4 improved first-attempt strict renders from **0/6** to **5/6**), and [reproduction commands](benchmarks/README.md#v024-public-comparison).
+## Comparison
 
-The benchmark also covers Helpdesk and Ghostfolio with earlier pinned skill versions. See the [full benchmark guide](benchmarks/README.md).
+| Capability | Freeform Prompting | Codebase Wikis | Project Onboarding Brief |
+| :--- | :---: | :---: | :---: |
+| Byte-verified line citations (`--strict`) | No | Prompt / regex | **Yes (SHA-256 + Zod)** |
+| Non-skipping runner test guards | No | No | **Yes (6 runners)** |
+| Operational command safety gating | No | No | **Yes (`--strict` enforced)** |
+| Git-diff drift check & safe prose merge | No | Re-generate all | **Yes (`freshness` / `refresh`)** |
+| Bit-identical incremental AST cache | No | Full or hash cache | **Yes (`--base` TS/JS/Py/Go)** |
+
+## Documentation
+
+- [CLI & Flags Reference](docs/cli-reference.md) — full command syntax, collector scoping, safety schema, freshness & refresh flags
+- [Installation & Troubleshooting](docs/installation.md) — multi-agent setup, updates, uninstallation, and common issues
+- [Compatibility Matrix](docs/compatibility.md) — agent platforms, lockfiles, web frameworks, and runner guards
+- [Report Schema & Format Rules](references/report-format.md) — `formatVersion: 3` brief authoring specification
+- [Benchmark Hub](benchmarks/README.md) — reproduction scripts (`run.py`, `run_market.py`, `run_e2e.py`) and study notes
+- [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+
+## Contributing & Security
+
+Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities cleanly.
+
+[GitHub Actions CI](.github/workflows/ci.yml) runs `build`, `test` (`50/50`), `demo`, strict `--check`, brief & Markdown `--fail-on-stale` freshness gates, and integrity/runner guard verification on every push and pull request.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © 2026 sarawut

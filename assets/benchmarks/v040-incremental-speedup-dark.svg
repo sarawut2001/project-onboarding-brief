@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="300" viewBox="0 0 840 300" fill="none">
+  <style>
+    .h { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F1F5F9; }
+    .sub { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94A3B8; }
+    .lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #E2E8F0; }
+    .val { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #E2E8F0; }
+  </style>
+  <rect width="840" height="300" rx="14" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="28" y="36" class="h">AST Indexing Speedup via --base (Ghostfolio · 1,455 files · 100% bit-identical JSON)</text>
+  <text x="28" y="56" class="sub">Collector wall time comparison only (ms) — full scan vs incremental reuse across edit scenarios</text>
+
+  <text x="28" y="96" class="lbl">Unchanged (0 files)</text>
+  <rect x="210" y="82" width="387" height="14" rx="3" fill="#475569"/>
+  <rect x="210" y="100" width="65" height="14" rx="3" fill="#10B981"/>
+  <text x="605" y="93" class="val">Full 2326.5 ms</text>
+  <text x="284" y="111" class="val" fill="#34D399">--base 387.8 ms (6.0x)</text>
+
+  <text x="28" y="150" class="lbl">3 Leaf Edits (API/UI/Spec)</text>
+  <rect x="210" y="136" width="505" height="14" rx="3" fill="#475569"/>
+  <rect x="210" y="154" width="93" height="14" rx="3" fill="#10B981"/>
+  <text x="723" y="147" class="val">Full 3035.0 ms</text>
+  <text x="311" y="165" class="val" fill="#34D399">--base 561.6 ms (5.4x)</text>
+
+  <text x="28" y="204" class="lbl">1 Leaf Edit (Service)</text>
+  <rect x="210" y="190" width="332" height="14" rx="3" fill="#475569"/>
+  <rect x="210" y="208" width="153" height="14" rx="3" fill="#10B981"/>
+  <text x="550" y="201" class="val">Full 1994.4 ms</text>
+  <text x="371" y="219" class="val" fill="#34D399">--base 918.8 ms (2.2x)</text>
+
+  <text x="28" y="258" class="lbl">Hub Edit (main.ts)</text>
+  <rect x="210" y="244" width="370" height="14" rx="3" fill="#475569"/>
+  <rect x="210" y="262" width="316" height="14" rx="3" fill="#38BDF8"/>
+  <text x="588" y="255" class="val">Full 2225.3 ms</text>
+  <text x="534" y="273" class="val" fill="#38BDF8">--base 1900.2 ms (1.2x)</text>
+</svg>

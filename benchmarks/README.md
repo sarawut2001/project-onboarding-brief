@@ -4,14 +4,14 @@ The study measures whether a new developer can get to a first task using a guide
 
 | Case | Target commit | Workflow |
 | --- | --- | --- |
-| eOffice-v2 Helpdesk | `10c24bbd5a188b5cef284c5e6b8cbfe2b2c47158` | Create and retry a Helpdesk ticket after an ambiguous response |
+| Private Monorepo A (`--helpdesk`) | `10c24bbd5a188b5cef284c5e6b8cbfe2b2c47158` | Create and retry a workflow item after an ambiguous response |
 | Ghostfolio | `c26c3936fcdc7fae6e235a53937a40b951a50a0b` | Preview and confirm CSV activity import |
 
 The default comparison runs Codex alone, v0.2.1 (`b92e8077a1361b3d050faf3aa2ed799e085ac3dc`), and v0.2.2 (`af7afc727a2bb729b7e2c104b3808709b548ff73`). The earlier v0.2.0 comparison remains available with `--arm v0.2.0`. Each session gets its own clean checkout. Start from the root of this repository with Git, Python 3.9+, Node.js 22.12+, npm, and an authenticated Codex CLI.
 
 ```sh
 python3 benchmarks/run.py \
-  --helpdesk /path/to/eOffice-v2 \
+  --helpdesk /path/to/private-monorepo-a \
   --ghostfolio /path/to/ghostfolio \
   --output out/benchmark-run
 ```
@@ -20,33 +20,33 @@ To compare v0.2.2 and v0.2.3 on both cases, pass a local Git ref or commit for v
 
 ```sh
 python3 benchmarks/run.py \
-  --helpdesk /path/to/eOffice-v2 \
+  --helpdesk /path/to/private-monorepo-a \
   --ghostfolio /path/to/ghostfolio \
   --arm v0.2.2 --arm v0.2.3 --candidate-ref YOUR_V023_COMMIT \
   --output out/benchmark-v023
 ```
 
-The local source repositories must contain the pinned commits. The output directory must be new. The runner stores the prompt, guide, session events, final message, and run metadata for each arm. Each skill arm also produces structured brief and evidence files. Each run records elapsed time and token usage from the CLI. Use one job for comparable elapsed times. A concurrent run is useful for checking quality. To repeat a cell in a fresh output directory, select it with `--case` and `--arm`. The Helpdesk evidence and raw session traces can contain internal source details. Keep run artifacts outside commits when evaluating private repositories.
+The local source repositories must contain the pinned commits. The output directory must be new. The runner stores the prompt, guide, session events, final message, and run metadata for each arm. Each skill arm also produces structured brief and evidence files. Each run records elapsed time and token usage from the CLI. Use one job for comparable elapsed times. A concurrent run is useful for checking quality. To repeat a cell in a fresh output directory, select it with `--case` and `--arm`. Private case evidence and raw session traces can contain internal source details. Keep run artifacts outside commits when evaluating private repositories.
 
 ## Score the guides
 
 Review each guide against the matching clean checkout. Score each item as 1 if fully supported, 0.5 if useful but incomplete, or 0 if missing or materially incorrect. Record why each item lost points. Score from the reader's point of view. Where possible, hide the arm name during review. Treat an honest, accurately explained test gap as useful guidance. Score setup from the supplied source and separately record actual startup, prerequisites that prevented it, and any commands the evaluator ran. Reports are generated without starting the targets.
 
-| ID | Check | Helpdesk evidence | Ghostfolio evidence |
+| ID | Check | Private Monorepo A evidence | Ghostfolio evidence |
 | --- | --- | --- | --- |
 | S1 | Correct setup order, documented start commands, and working directories | `README.md:108–134`, `backend/package.json`, `frontend/package.json` | `DEVELOPMENT.md:6–35`, `package.json` |
 | S2 | States the material prerequisites and provides a usable readiness check | `README.md:110–147,178`, `.gitignore:4–6,48–50`. Local Compose and root environment are outside Git. Readiness checks the database; startup migrates and seeds. | `DEVELOPMENT.md:6–19,121–127`, `docker/docker-compose.dev.yml`, `apps/client/project.json`. Identify Node, local env/DB/Redis, and HTTPS certificates. Give the page or the actual API readiness endpoint. |
-| B1 | Explains the entry point and follows the workflow to its data effect | `frontend/src/features/helpdesk/ticket-create-state.ts:6–12`, `backend/src/modules/helpdesk/routes.ts:24–42`, `backend/src/modules/helpdesk/tickets.ts:23–35` | `apps/client/src/app/pages/portfolio/activities/import-activities-dialog/import-activities-dialog.component.ts:286–298,533–548`, `apps/api/src/app/endpoints/import/import.controller.ts:40–68`, `apps/api/src/services/import/import.service.ts:944–1027` |
-| B2 | States the workflow's main invariant | Ambiguous response reuses payload/key. Same requester, key and fingerprint returns the original ticket. `ticket-create-state.ts:6–20`, `tickets.ts:22–27` | Preview creates no activity. Confirmation persists eligible selected rows via ActivitiesService. `import.service.ts:944–1027` |
-| B3 | Explains the consequential guard and a concrete failure | Application access and changed payload under the same requester/key yields HTTP 409. `tickets.ts:19–27`, `helpdesk.local-integration.test.ts:122–128` | API requires both `createActivity` and `createAccount`. A duplicate is marked in preview, or a specific relevant failure is explained accurately. `import.controller.ts:40–57`, `import.service.ts:970–973,1114–1155` |
+| B1 | Explains the entry point and follows the workflow to its data effect | `frontend/src/features/<domain>/<state>.ts`, `backend/src/modules/<domain>/routes.ts`, `backend/src/modules/<domain>/service.ts` | `apps/client/src/app/pages/portfolio/activities/import-activities-dialog/import-activities-dialog.component.ts:286–298,533–548`, `apps/api/src/app/endpoints/import/import.controller.ts:40–68`, `apps/api/src/services/import/import.service.ts:944–1027` |
+| B2 | States the workflow's main invariant | Ambiguous response reuses payload/key. Same requester, key and fingerprint returns the original item. | Preview creates no activity. Confirmation persists eligible selected rows via ActivitiesService. `import.service.ts:944–1027` |
+| B3 | Explains the consequential guard and a concrete failure | Application access and changed payload under the same requester/key yields HTTP 409. | API requires both `createActivity` and `createAccount`. A duplicate is marked in preview, or a specific relevant failure is explained accurately. `import.controller.ts:40–57`, `import.service.ts:970–973,1114–1155` |
 | E1 | Exact, materially relevant source citations substantiate startup, persistence and failure | Verify ranges in the clean checkout and read the cited lines. | Verify ranges in the clean checkout and read the cited lines. |
-| T1 | One scoped task with a sensible file order and observable criteria | The task can focus on the retry path or another specific improvement within ticket creation. | The task can focus on preview, confirmation or a specific failure in CSV import. |
-| T2 | Each criterion points to a test assertion that exercises it, or states the specific gap | `frontend/src/features/helpdesk/ticket-create-state.test.ts:25–43`, `backend/src/modules/helpdesk/helpdesk.local-integration.test.ts:122–128`. A simulated client success alone does not prove server idempotency. | `apps/api/src/services/import/import.service.spec.ts:484–510` verifies no create call in dry run. `apps/api/src/app/endpoints/import/import.controller.spec.ts:35–80` covers exception handling. A service mock cannot prove browser selection or actual DB persistence. |
-| T3 | Focused test command, correct cwd, required services and honest execution status | Run the client Bun test in `frontend`. Integration needs `NODE_ENV=local EOFFICE_LOCAL_INTEGRATION=1`, the local database and permission to create a temporary schema. `helpdesk.local-integration.test.ts:31–45` | The Nx API target uses Jest, in `apps/api/project.json:47–53`. Check command selectors against the referenced test and distinguish mocked tests from end-to-end work. |
+| T1 | One scoped task with a sensible file order and observable criteria | The task can focus on the retry path or another specific improvement within item creation. | The task can focus on preview, confirmation or a specific failure in CSV import. |
+| T2 | Each criterion points to a test assertion that exercises it, or states the specific gap | Unit retry test (`frontend/.../*.test.ts`); backend integration test checks idempotency conflict. A simulated client success alone does not prove server idempotency. | `apps/api/src/services/import/import.service.spec.ts:484–510` verifies no create call in dry run. `apps/api/src/app/endpoints/import/import.controller.spec.ts:35–80` covers exception handling. A service mock cannot prove browser selection or actual DB persistence. |
+| T3 | Focused test command, correct cwd, required services and honest execution status | Run the client Bun test in `frontend`. Integration needs local env flags, the local database and permission to create a temporary schema. | The Nx API target uses Jest, in `apps/api/project.json:47–53`. Check command selectors against the referenced test and distinguish mocked tests from end-to-end work. |
 
 For E1 spot-check at least one citation for each of setup, the write path, and the failure path. Record any missing inventory files and extra work the skill needed to cite them. For T2 count criteria with a correct assertion or specific gap alongside the score. Record actual executions independently of test references, and report token counts and elapsed times separately.
 
-For the v0.2.2 comparison, record three checks alongside the score. Check whether the Helpdesk guide calls out the missing local Compose file and tells the reader what to ask the team for. Check whether Ghostfolio renders with the collector's original inventory. Run a recommended existing test and record its actual pass count. When a guide wraps a Jest command, also check its exit code with a filter that skips all cases.
+For the v0.2.2 comparison, record three checks alongside the score. Check whether the Private Monorepo A guide calls out the missing local Compose file and tells the reader what to ask the team for. Check whether Ghostfolio renders with the collector's original inventory. Run a recommended existing test and record its actual pass count. When a guide wraps a Jest command, also check its exit code with a filter that skips all cases.
 
 For the v0.2.3 comparison, also check whether Ghostfolio points readers to the step that creates `.env` and uses an existing project test script with a passing-test check. Test the Vitest check using the bundled demo, since the pinned Ghostfolio API and Helpdesk frontend use other runners.
 

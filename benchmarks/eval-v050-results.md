@@ -3,7 +3,7 @@
 This note records the observed results from implementing and verifying `v0.5.0` across:
 
 1. Live containerized `pytest-junit` (`pytest 9.2.0`) and `go-test-json` (`go 1.23.12`) shell guards.
-2. Read-only polyglot collection and exclusion flags across NestJS (TypeScript), Go (`net/http`), Python (`pip`), and the repository demo.
+2. Read-only polyglot collection and exclusion flags across NestJS (TypeScript), Go (`net/http`), Python (`pallets/flask`), and the repository demo.
 3. The two-stage "Time to First Diff" Codex E2E benchmark defined in [task-v050.md](task-v050.md) using [run_e2e.py](run_e2e.py).
 
 ## 1. Live Docker Test-Guard Verification
@@ -17,20 +17,20 @@ Both new structured test guards (`pytest-junit` and `go-test-json`) were exercis
 
 ## 2. Read-Only Polyglot Collection & Exclusion Flags
 
-Measured directly via `node dist/scripts/collect-repo.js` across four targets (source: [polyglot-metrics.json](../out/benchmark-v050-verify/polyglot-metrics.json)):
+Measured directly via `node dist/scripts/collect-repo.js` across four public/demo targets (sources: [polyglot-metrics.json](../out/benchmark-v050-verify/polyglot-metrics.json), [flask.evidence.json](../out/benchmark-v050-verify/flask.evidence.json)):
 
 | Target | Packages detected | Files | Test files | Declarations | HTTP routes / framework | Collect time |
 | --- | --- | ---: | ---: | ---: | --- | ---: |
 | `out/benchmark-v024-sources/nest` | 1 (`npm`; `nestjs`, `vitest`) | 48 | 2 | 4 | 1 (`nestjs`) | `321.60 ms` |
 | `out/benchmark-v050-e2e/_inputs/go-orders-src` | 1 (`go` module) | 6 | 1 | 15 | 3 (`net-http`) | `234.43 ms` |
-| `/Users/bic-sarawut/Project/redmine_report` (read-only) | 1 (`pip` / `python`) | 34 | 1 | 107 | 0 | `263.38 ms` |
+| `pallets/flask` (`49943b5a`) | 4 (`uv`, `pip`; `flask`, `pytest`, `celery`) | 126 | 37 | 568 | 22 (`flask`) | `1,323.13 ms` |
 | `examples/order-platform` (full) | 1 (`package.json`) | 10 | 1 | 7 | 0 | `267.66 ms` |
 | `examples/order-platform` (`--base` unchanged) | 1 (`package.json`) | 10 | 1 | 7 | 0 | `298.87 ms` |
 
 Flag checks on polyglot exclusion:
 
 - `collect --no-go` on `go-orders-src`: reduced collected files from `6` to `2` (`go.mod`, `README.md`), declarations from `15` to `0`, and HTTP routes from `3` to `0`.
-- `collect --no-py` on `redmine_report` (read-only): reduced collected files from `34` to `11` and declarations from `107` to `0`.
+- `collect --no-py` on `pallets/flask` (`49943b5a`): reduced collected files from `126` to `43` (`272.80 ms`), test files from `37` to `0`, declarations from `568` to `0`, and HTTP routes from `22` to `0`.
 
 ## 3. Two-Stage "Time to First Diff" Codex E2E Benchmark (`N = 1` per arm/target)
 

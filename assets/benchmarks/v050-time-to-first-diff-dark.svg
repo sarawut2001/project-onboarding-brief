@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="330" viewBox="0 0 840 330" fill="none">
+  <style>
+    .h { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F1F5F9; }
+    .sub { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94A3B8; }
+    .lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #E2E8F0; }
+    .val { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #E2E8F0; }
+  </style>
+  <rect width="840" height="330" rx="14" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="28" y="36" class="h">v0.5.0 Stage 2: Time to First Diff (seconds, lower is faster · N=1 exploratory run)</text>
+  <text x="28" y="56" class="sub">GPT-6.2 Sol (medium), blinded Stage 2 checkout with ONBOARDING.md only · 100% (6/6) held-out pass</text>
+
+  <text x="28" y="92" class="lbl">NestJS TypeScript Starter (3096ee7c)</text>
+  <text x="28" y="122" class="sub">POB v0.5.0</text>
+  <rect x="130" y="108" width="211" height="20" rx="4" fill="#10B981"/>
+  <text x="349" y="122" class="val" fill="#34D399">21.09 s (wall: 36.65 s)</text>
+
+  <text x="28" y="150" class="sub">ECC skill</text>
+  <rect x="130" y="136" width="220" height="20" rx="4" fill="#475569"/>
+  <text x="358" y="150" class="val">21.98 s (wall: 30.62 s)</text>
+
+  <text x="28" y="178" class="sub">Baseline</text>
+  <rect x="130" y="164" width="229" height="20" rx="4" fill="#64748B"/>
+  <text x="367" y="178" class="val">22.94 s (wall: 30.55 s)</text>
+
+  <text x="28" y="216" class="lbl">go-orders Go 1.23 HTTP Service (5f96fffc)</text>
+  <text x="28" y="246" class="sub">POB v0.5.0</text>
+  <rect x="130" y="232" width="340" height="20" rx="4" fill="#10B981"/>
+  <text x="478" y="246" class="val" fill="#34D399">34.02 s (fastest wall: 48.25 s)</text>
+
+  <text x="28" y="274" class="sub">ECC skill</text>
+  <rect x="130" y="260" width="367" height="20" rx="4" fill="#475569"/>
+  <text x="505" y="274" class="val">36.73 s (wall: 49.16 s)</text>
+
+  <text x="28" y="302" class="sub">Baseline</text>
+  <rect x="130" y="288" width="370" height="20" rx="4" fill="#64748B"/>
+  <text x="508" y="302" class="val">37.01 s (wall: 58.90 s)</text>
+</svg>

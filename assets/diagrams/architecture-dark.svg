@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" fill="none">
+  <style>
+    .title { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F1F5F9; }
+    .sub { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94A3B8; }
+    .cmd { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #38BDF8; }
+    .tag { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+  <rect width="960" height="330" rx="16" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+
+  <rect x="28" y="42" width="196" height="176" rx="12" fill="#111827" stroke="#334155" stroke-width="1.5"/>
+  <text x="46" y="70" class="tag" fill="#38BDF8">01 · STATIC READ-ONLY</text>
+  <text x="46" y="94" class="title">Target Git Repository</text>
+  <text x="46" y="120" class="sub">• TS / JS / Python / Go</text>
+  <text x="46" y="140" class="sub">• Lockfiles &amp; packages[]</text>
+  <text x="46" y="160" class="sub">• HTTP proxies &amp; routes</text>
+  <text x="46" y="180" class="sub">• Test files &amp; SHA-256</text>
+  <text x="46" y="202" class="sub">Never runs target code</text>
+
+  <path d="M224 130H268" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="266,125 276,130 266,135" fill="#64748B"/>
+  <text x="232" y="114" class="cmd">collect</text>
+
+  <rect x="276" y="42" width="196" height="176" rx="12" fill="#111827" stroke="#38BDF8" stroke-width="1.5"/>
+  <text x="294" y="70" class="tag" fill="#38BDF8">02 · EVIDENCE INDEX</text>
+  <text x="294" y="94" class="title">evidence.json</text>
+  <text x="294" y="120" class="sub">• Pinned commit &amp; branch</text>
+  <text x="294" y="140" class="sub">• AST imports &amp; decls</text>
+  <text x="294" y="160" class="sub">• Cross-boundary HTTP</text>
+  <text x="294" y="180" class="sub">• --base incremental reuse</text>
+  <text x="294" y="202" class="cmd">--no-js / --no-py / --no-go</text>
+
+  <path d="M472 130H516" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="514,125 524,130 514,135" fill="#64748B"/>
+  <text x="478" y="114" class="cmd">SKILL.md</text>
+
+  <rect x="524" y="42" width="196" height="176" rx="12" fill="#111827" stroke="#334155" stroke-width="1.5"/>
+  <text x="542" y="70" class="tag" fill="#CBD5E1">03 · AGENT + RENDERER</text>
+  <text x="542" y="94" class="title">brief.json → Report</text>
+  <text x="542" y="120" class="sub">• Agent authors format v3</text>
+  <text x="542" y="140" class="sub">• Verify source line digests</text>
+  <text x="542" y="160" class="sub">• Require safety riskLevel</text>
+  <text x="542" y="180" class="sub">• Embed 6 runner guards</text>
+  <text x="542" y="202" class="cmd">report --strict --check</text>
+
+  <path d="M720 130H760" stroke="#10B981" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="758,125 768,130 758,135" fill="#10B981"/>
+
+  <rect x="768" y="42" width="164" height="176" rx="12" fill="#064E3B" fill-opacity="0.35" stroke="#10B981" stroke-width="2"/>
+  <text x="786" y="70" class="tag" fill="#34D399">04 · DELIVERABLE</text>
+  <text x="786" y="94" class="title">ONBOARDING.md</text>
+  <text x="786" y="122" class="sub">✓ Line-verified links</text>
+  <text x="786" y="144" class="sub">✓ Command risk tags</text>
+  <text x="786" y="166" class="sub">✓ Zero-skip guards</text>
+  <text x="786" y="188" class="sub">✓ First-task guide</text>
+
+  <rect x="120" y="246" width="720" height="58" rx="10" fill="#111827" stroke="#F59E0B" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="144" y="271" class="tag" fill="#FBBF24">ONGOING MAINTENANCE · GIT-AWARE LIVING DOCS</text>
+  <text x="144" y="291" class="sub"><tspan class="cmd">npm run freshness -- --fail-on-stale</tspan>  · classifies <tspan fill="#34D399" font-weight="700">FRESH</tspan> / <tspan fill="#FBBF24" font-weight="700">SHIFTED</tspan> / <tspan fill="#F87171" font-weight="700">STALE</tspan>  ·  <tspan class="cmd">npm run refresh</tspan> heals shifts &amp; merges prose safely</text>
+</svg>
