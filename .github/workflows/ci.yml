@@ -31,3 +31,27 @@ jobs:
         run: node tests/check-demo-test-command.mjs
       - name: Verify demo report integrity
         run: node tests/check-demo-report-integrity.mjs
+      - name: Verify benchmark Python scripts
+        run: python3 -m py_compile benchmarks/run.py benchmarks/run_market.py benchmarks/run_e2e.py
+      - name: Verify documentation links and SVG assets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, xml.etree.ElementTree as ET
+          root = Path(".")
+          for svg in sorted(root.glob("assets/**/*.svg")):
+              ET.parse(svg)
+          md_files = [*root.glob("*.md"), *root.glob("docs/**/*.md"), *root.glob("benchmarks/*.md"), *root.glob("references/*.md")]
+          broken = []
+          for md in md_files:
+              text = md.read_text(encoding="utf-8")
+              for m in re.finditer(r'(?:\[[^\]]*\]\(([^)#\s]+)|(?:src|srcset)=["\']([^"\'#]+)["\'])', text):
+                  target = (m.group(1) or m.group(2) or "").strip()
+                  if not target or target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  if not (md.parent / target).resolve().exists():
+                      broken.append((str(md), target))
+          if broken:
+              raise SystemExit(f"Broken relative links/assets: {broken}")
+          print(f"Verified SVGs and {len(md_files)} markdown link graphs.")
+          PY

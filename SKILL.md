@@ -1,13 +1,18 @@
 ---
 name: project-onboarding-brief
 description: Help developers get started in an unfamiliar repository with a short project overview, local setup steps, and a first task with exact files and tests. Use for developer onboarding, tracing a feature, or finding where to start on a task. The bundled collector supports local Git repositories with TypeScript, JavaScript, Python, and Go source.
+license: MIT
+compatibility: Requires Git and Node.js 22.12 or newer. Run npm ci and npm run build in the skill directory if dist/ is missing.
+metadata:
+  author: sarawut
+  version: "0.5.0"
 ---
 
 # Project onboarding brief
 
 Start with three answers a new developer can use immediately. Explain the project in one short paragraph, show how to get it running locally, and offer a small first task with a reading order, acceptance criteria, and targeted tests. If the user gives a task, use it. Otherwise choose one representative workflow and label the task as a suggestion.
 
-The bundled collector and renderer use Git and Node.js 22.12 or newer.
+The bundled collector and renderer use Git and Node.js 22.12 or newer (if `dist/scripts/collect-repo.js` is missing, such as after `npx skills add`, run `npm ci && npm run build` in the skill folder first).
 
 1. Identify the target repository or subdirectory. Run the collector on that scope. From the skill folder, use `npm ci` for setup, `npm run build` to compile, and `npm run collect -- <target> <evidence.json>` (pass `--base <old-evidence.json>` for incremental collection or `--no-js` / `--no-py` / `--no-go` to exclude `.js`/`.jsx`/`.mjs`/`.cjs`, `.py`/`.pyi`, or `.go` sources). Use `packageManagers`, `packages`, and `httpBoundaries` in `evidence.json` alongside `files`, `imports`, and `declarations`. If the helpers are unavailable, use file reads and Git and apply the same reporting rules.
 2. Build local setup from the README, manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `Pipfile`, `go.mod`, `go.work`, lockfiles, `packages[]`), and entry points. Give each command its working directory and list the files, services, and settings it needs. Declare files that a documented setup step creates so later commands can link back to it. For external inputs, say what to request from the team. For settings, cite names and documented local defaults without reading private dotenv values. Note startup migrations or seeds, tag operational risk (`riskLevel`, `sideEffects`, `requiresConfirmation`, `safetyNote`) on setup/verification/test commands (including Alembic/Django/Flask/Go migrations, `manage.py flush`, `go clean -modcache`, or dependency installs), and give a readiness check.

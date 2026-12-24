@@ -550,10 +550,8 @@ def build_go_orders_fixture(dest: Path) -> str:
     return run_checked(["git", "rev-parse", "HEAD"], cwd=dest).strip()
 
 
-def stage_go_docker_shim(bin_dir: Path, cache_dir: Path) -> Path:
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    shim = bin_dir / "go"
+def _write_go_docker_tool(bin_dir: Path, cache_dir: Path, tool_name: str) -> Path:
+    shim = bin_dir / tool_name
     shim.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
@@ -565,11 +563,19 @@ def stage_go_docker_shim(bin_dir: Path, cache_dir: Path) -> Path:
         "  -e GOCACHE=/tmp/go-build \\\n"
         "  -e GOPROXY=off \\\n"
         "  golang:1.23-alpine \\\n"
-        '  go "$@"\n',
+        f'  {tool_name} "$@"\n',
         encoding="utf-8",
     )
     shim.chmod(0o755)
     return shim
+
+
+def stage_go_docker_shim(bin_dir: Path, cache_dir: Path) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    go_shim = _write_go_docker_tool(bin_dir, cache_dir, "go")
+    _write_go_docker_tool(bin_dir, cache_dir, "gofmt")
+    return go_shim
 
 
 def stage_v050_skill(candidate_tree: Path, dest: Path) -> Path:
@@ -856,11 +862,11 @@ def extract_stage2_metrics(timed_lines: list[tuple[float, str]], stage2_target: 
                 exit_code = item.get("exit_code")
                 cmd_start = started_times.get(item_id, elapsed)
 
+                # Strip negative ripgrep exclusion globs (`-g '!brief.json'`) so exclusion flags are not logged as reads.
+                cleaned_cmd = re.sub(r"""(?:^|\s)-g\s+(['"])![^'"]*\1|(?:^|\s)--?glob(?:=|\s+)(['"])![^'"]*\2""", "", cmd_text)
                 for label, pattern in CONTAMINATION_PATTERNS:
-                    if pattern.search(cmd_text):
-                        # Ignore shell references cleanly pointing into stage2_guide/ONBOARDING.md only
-                        if label == "SKILL.md" or label in {"brief.json", "evidence.json", ".agents/skills", ".codex", "stage1_dir", "git_log"}:
-                            contamination_hits.append({"kind": label, "command": cmd_text})
+                    if pattern.search(cleaned_cmd):
+                        contamination_hits.append({"kind": label, "command": cmd_text})
 
                 is_mutation = bool(MUTATING_CMD_RE.search(cmd_text))
                 # Do not treat redirection strictly into /tmp as a repository diff.
@@ -1201,12 +1207,14 @@ def verify_prepare_only(
     env = dict(os.environ)
     env["PATH"] = f"{go_bin_dir}:{env.get('PATH', '')}"
     go_test = subprocess.run(["go", "test", "-json", "./..."], cwd=go_tmp, env=env, capture_output=True, text=True)
+    gofmt_chk = subprocess.run(["gofmt", "-l", "."], cwd=go_tmp, env=env, capture_output=True, text=True)
     return {
         "nest_commit": nest_commit,
         "nest_unit_exit": nest_unit.returncode,
         "nest_e2e_exit": nest_e2e.returncode,
         "go_orders_commit": go_commit,
         "go_test_exit": go_test.returncode,
+        "gofmt_exit": gofmt_chk.returncode,
     }
 
 
@@ -1304,7 +1312,7 @@ def main() -> int:
         )
         (output / "prepare.json").write_text(json.dumps(prep, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(prep, indent=2))
-        if prep["nest_unit_exit"] != 0 or prep["nest_e2e_exit"] != 0 or prep["go_test_exit"] != 0:
+        if prep["nest_unit_exit"] != 0 or prep["nest_e2e_exit"] != 0 or prep["go_test_exit"] != 0 or prep["gofmt_exit"] != 0:
             return 1
         return 0
 
