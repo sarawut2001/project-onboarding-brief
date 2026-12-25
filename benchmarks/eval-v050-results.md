@@ -8,7 +8,7 @@ This note records the observed results from implementing and verifying `v0.5.0` 
 
 ## 1. Live Docker Test-Guard Verification
 
-Both new structured test guards (`pytest-junit` and `go-test-json`) were exercised in isolated containers after `npm run build`, checking normal pass execution, zero-skip rejection, and missing expected-case rejection. Source metrics: [live-docker-guards.json](../out/benchmark-v050-verify/live-docker-guards.json).
+Both new structured test guards (`pytest-junit` and `go-test-json`) were exercised in isolated containers after `npm run build`, checking normal pass execution, zero-skip rejection, and missing expected-case rejection. Local gitignored metrics artifact: `out/benchmark-v050-verify/live-docker-guards.json`.
 
 | Guard kind | Container runtime | Repo extraction | Normal pass | Skip injected | Subset missing |
 | --- | --- | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ Both new structured test guards (`pytest-junit` and `go-test-json`) were exercis
 
 ## 2. Read-Only Polyglot Collection & Exclusion Flags
 
-Measured directly via `node dist/scripts/collect-repo.js` across four public/demo targets (sources: [polyglot-metrics.json](../out/benchmark-v050-verify/polyglot-metrics.json), [flask.evidence.json](../out/benchmark-v050-verify/flask.evidence.json)):
+Measured directly via `node dist/scripts/collect-repo.js` across four public/demo targets (local gitignored artifacts: `out/benchmark-v050-verify/polyglot-metrics.json`, `out/benchmark-v050-verify/flask.evidence.json`):
 
 | Target | Packages detected | Files | Test files | Declarations | HTTP routes / framework | Collect time |
 | --- | --- | ---: | ---: | ---: | --- | ---: |
@@ -34,7 +34,7 @@ Flag checks on polyglot exclusion:
 
 ## 3. Two-Stage "Time to First Diff" Codex E2E Benchmark (`N = 1` per arm/target)
 
-Executed on `2026-12-23` using `gpt-6.2-sol` (`reasoning_effort = medium`), `skip_host_skill_discovery`, isolated Stage 1 (static only, no target modifications) and blinded Stage 2 (guide `ONBOARDING.md` only; `nest` pre-installed offline via `npm ci --prefer-offline`; `go-orders` Go CLI shimmed to `golang:1.23-alpine`), followed by external held-out verification ([summary.json](../out/benchmark-v050-e2e/summary.json)).
+Executed on `2026-12-23` using `gpt-6.2-sol` (`reasoning_effort = medium`), `skip_host_skill_discovery`, isolated Stage 1 (static only, no target modifications) and blinded Stage 2 (guide `ONBOARDING.md` only; `nest` pre-installed offline via `npm ci --prefer-offline`; `go-orders` Go CLI shimmed to `golang:1.23-alpine`), followed by external held-out verification (local gitignored artifact: `out/benchmark-v050-e2e/summary.json`).
 
 | Target case | Arm | Stage 1 wall (strict check) | Stage 2 wall | Time to First Diff | Commands before first edit | Pre-edit guide failures | Total failed cmds (Stage 2) | Held-out verifier |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

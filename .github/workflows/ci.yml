@@ -37,8 +37,9 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re, xml.etree.ElementTree as ET
-          root = Path(".")
+          import re, subprocess, xml.etree.ElementTree as ET
+          root = Path(".").resolve()
+          tracked = set(subprocess.check_output(["git", "ls-files"], text=True).splitlines())
           for svg in sorted(root.glob("assets/**/*.svg")):
               ET.parse(svg)
           md_files = [*root.glob("*.md"), *root.glob("docs/**/*.md"), *root.glob("benchmarks/*.md"), *root.glob("references/*.md")]
@@ -49,8 +50,11 @@ jobs:
                   target = (m.group(1) or m.group(2) or "").strip()
                   if not target or target.startswith(("http://", "https://", "mailto:", "#")):
                       continue
-                  if not (md.parent / target).resolve().exists():
-                      broken.append((str(md), target))
+                  res = (md.parent / target).resolve()
+                  rel = res.relative_to(root).as_posix() if res.is_relative_to(root) else str(res)
+                  in_tracked = rel in tracked or any(f.startswith(rel.rstrip("/") + "/") for f in tracked)
+                  if not res.exists() or not in_tracked:
+                      broken.append((str(md.relative_to(root)), target))
           if broken:
               raise SystemExit(f"Broken relative links/assets: {broken}")
           print(f"Verified SVGs and {len(md_files)} markdown link graphs.")
