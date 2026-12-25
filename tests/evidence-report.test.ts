@@ -1901,6 +1901,7 @@ import "package-without-local-source";`);
     const scopedReport = renderReport(scope, inventory, makeBrief("npm run scoped"), mdPath, { strict: true });
     const scopedGuard = scopedReport.match(/^~~~sh\n(\([\s\S]*?^CHECK_TEST_RESULTS\n\))\n~~~$/m)?.[1];
     expect(scopedGuard).toContain("NODE_OPTIONS=");
+    expect(scopedGuard).not.toContain("--test-reporter-destination=/dev/null");
     const scopedPass = spawnSync("sh", ["-c", scopedGuard!], { cwd: scope, encoding: "utf8" });
     expect(scopedPass.status).toBe(0);
     expect(scopedPass.stdout).toContain("Verified 1 passing tests.");

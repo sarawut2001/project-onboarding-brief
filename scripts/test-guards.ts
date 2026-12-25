@@ -429,7 +429,8 @@ function formatNodeTestGuard(input: {
     }
   } else {
     // Package script or direct command already specifies positional test paths: inject reporter cleanly via NODE_OPTIONS.
-    runLine = `  _POB_TEST_REPORT="$test_report" NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=\${rep_url} --test-reporter-destination=/dev/null\${NODE_OPTIONS:+ $NODE_OPTIONS}" ${command} &&`;
+    // Route unused generator destination to stdout instead of /dev/null: Linux Node 22.24+ fsyncs file destinations and throws EINVAL on /dev/null.
+    runLine = `  _POB_TEST_REPORT="$test_report" NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=\${rep_url} --test-reporter-destination=stdout\${NODE_OPTIONS:+ $NODE_OPTIONS}" ${command} &&`;
   }
 
   return [
