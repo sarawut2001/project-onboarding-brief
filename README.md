@@ -11,7 +11,7 @@
 **Verified developer onboarding that evolves with your codebase.**
 
 [![CI](https://github.com/sarawut2001/project-onboarding-brief/actions/workflows/ci.yml/badge.svg)](https://github.com/sarawut2001/project-onboarding-brief/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.5.0-10b981)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.1-10b981)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.12-339933)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 

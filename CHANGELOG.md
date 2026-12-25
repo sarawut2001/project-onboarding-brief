@@ -6,11 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
 ### Added
 - Visual identity assets (`assets/branding/`, `assets/diagrams/`, `assets/benchmarks/`, `assets/demos/`) with GitHub light/dark `<picture>` support.
 - Extracted documentation under `docs/` (`cli-reference.md`, `installation.md`, `compatibility.md`, `examples/order-platform-onboarding.md`).
 - Open-source community files (`CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ROADMAP.md`), issue/PR templates, and monthly Dependabot config.
 - Replaced local private-path example in `v0.5.0` collector measurements with verified public `pallets/flask` (`49943b5a`) results and anonymized internal monorepo labels across benchmark notes.
+- Added `SKILL.md` license/compatibility/author metadata for Agent Skills compatibility, `gofmt` Docker shim verification in `benchmarks/run_e2e.py`, and CI verification for benchmark Python syntax, SVG XML, and Markdown links.
+
+### Fixed
+- Fixed `node:test` `NODE_OPTIONS` reporter guard failing with `EINVAL: invalid argument, fsync` on `/dev/null` in Linux Node `v22.24.0` by routing the unused generator destination to `stdout` while keeping `_POB_TEST_REPORT` file writes (`scripts/test-guards.ts`).
 
 ## [0.5.0] - 2026-12-23
 

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Git and Node.js 22.12 or newer. Run npm ci and npm run build in the skill directory if dist/ is missing.
 metadata:
   author: sarawut
-  version: "0.5.0"
+  version: "0.5.1"
 ---
 
 # Project onboarding brief
