@@ -5,6 +5,12 @@ updates:
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 5
+    ignore:
+      # Keep TypeScript pinned to ~5.9.x for ts-morph/tsconfig compatibility and @types/node on 22.x for engines.node >= 22.12.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
