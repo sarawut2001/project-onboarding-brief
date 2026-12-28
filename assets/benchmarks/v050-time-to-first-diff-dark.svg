@@ -1,37 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="330" viewBox="0 0 840 330" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="460" viewBox="0 0 840 460" fill="none">
   <style>
     .h { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F1F5F9; }
     .sub { font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #94A3B8; }
     .lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #E2E8F0; }
     .val { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #E2E8F0; }
   </style>
-  <rect width="840" height="330" rx="14" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
-  <text x="28" y="36" class="h">v0.5.0 Stage 2: Time to First Diff (seconds, lower is faster · N=1 exploratory run)</text>
-  <text x="28" y="56" class="sub">GPT-6.2 Sol (medium), blinded Stage 2 checkout with ONBOARDING.md only · 100% (6/6) held-out pass</text>
+  <rect width="840" height="460" rx="14" fill="#0B1120" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="28" y="36" class="h">v0.5.1 Stage 2: Time to First Diff &amp; Wall Time (27 runs · N=3 per cell)</text>
+  <text x="28" y="56" class="sub">GPT-6.2 Sol (medium), blinded Stage 2 (ONBOARDING.md only) · 100% (27/27) held-out pass · 9/9 strict Stage 1</text>
 
+  <!-- NestJS panel -->
   <text x="28" y="92" class="lbl">NestJS TypeScript Starter (3096ee7c)</text>
-  <text x="28" y="122" class="sub">POB v0.5.0</text>
-  <rect x="130" y="108" width="211" height="20" rx="4" fill="#10B981"/>
-  <text x="349" y="122" class="val" fill="#34D399">21.09 s (wall: 36.65 s)</text>
+  <text x="28" y="122" class="sub">POB v0.5.1</text>
+  <rect x="130" y="108" width="242" height="20" rx="4" fill="#10B981"/>
+  <text x="380" y="122" class="val" fill="#34D399">24.17 s mean (sd 1.60 · fastest Stage 2 wall: 37.13 s)</text>
 
   <text x="28" y="150" class="sub">ECC skill</text>
-  <rect x="130" y="136" width="220" height="20" rx="4" fill="#475569"/>
-  <text x="358" y="150" class="val">21.98 s (wall: 30.62 s)</text>
+  <rect x="130" y="136" width="231" height="20" rx="4" fill="#475569"/>
+  <text x="369" y="150" class="val">23.05 s mean (sd 0.95 · wall: 41.64 s)</text>
 
   <text x="28" y="178" class="sub">Baseline</text>
-  <rect x="130" y="164" width="229" height="20" rx="4" fill="#64748B"/>
-  <text x="367" y="178" class="val">22.94 s (wall: 30.55 s)</text>
+  <rect x="130" y="164" width="235" height="20" rx="4" fill="#64748B"/>
+  <text x="373" y="178" class="val">23.51 s mean (sd 1.83 · wall: 39.35 s)</text>
 
+  <!-- Go panel -->
   <text x="28" y="216" class="lbl">go-orders Go 1.23 HTTP Service (5f96fffc)</text>
-  <text x="28" y="246" class="sub">POB v0.5.0</text>
-  <rect x="130" y="232" width="340" height="20" rx="4" fill="#10B981"/>
-  <text x="478" y="246" class="val" fill="#34D399">34.02 s (fastest wall: 48.25 s)</text>
+  <text x="28" y="246" class="sub">POB v0.5.1</text>
+  <rect x="130" y="232" width="329" height="20" rx="4" fill="#10B981"/>
+  <text x="467" y="246" class="val" fill="#34D399">32.94 s mean (med 31.54 s · 0 cmds failed)</text>
 
   <text x="28" y="274" class="sub">ECC skill</text>
-  <rect x="130" y="260" width="367" height="20" rx="4" fill="#475569"/>
-  <text x="505" y="274" class="val">36.73 s (wall: 49.16 s)</text>
+  <rect x="130" y="260" width="310" height="20" rx="4" fill="#475569"/>
+  <text x="448" y="274" class="val">31.02 s mean (med 30.93 s · wall: 40.35 s)</text>
 
   <text x="28" y="302" class="sub">Baseline</text>
-  <rect x="130" y="288" width="370" height="20" rx="4" fill="#64748B"/>
-  <text x="508" y="302" class="val">37.01 s (wall: 58.90 s)</text>
+  <rect x="130" y="288" width="317" height="20" rx="4" fill="#64748B"/>
+  <text x="455" y="302" class="val">31.66 s mean (med 31.55 s · wall: 41.10 s)</text>
+
+  <!-- FastAPI panel -->
+  <text x="28" y="340" class="lbl">fastapi-orders Python 3.12 Service (909e3716)</text>
+  <text x="28" y="370" class="sub">POB v0.5.1</text>
+  <rect x="130" y="356" width="267" height="20" rx="4" fill="#10B981"/>
+  <text x="405" y="370" class="val" fill="#34D399">26.68 s mean (sd 0.57 · wall: 34.00 s)</text>
+
+  <text x="28" y="398" class="sub">ECC skill</text>
+  <rect x="130" y="384" width="274" height="20" rx="4" fill="#475569"/>
+  <text x="412" y="398" class="val">27.36 s mean (sd 1.59 · wall: 34.64 s)</text>
+
+  <text x="28" y="426" class="sub">Baseline</text>
+  <rect x="130" y="412" width="267" height="20" rx="4" fill="#64748B"/>
+  <text x="405" y="426" class="val">26.67 s mean (sd 1.16 · wall: 33.90 s)</text>
 </svg>

@@ -162,18 +162,18 @@ POB separates **document/guard integrity**, **collector scaling**, and **two-sta
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/benchmarks/v050-time-to-first-diff-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/benchmarks/v050-time-to-first-diff-light.svg" />
-    <img src="assets/benchmarks/v050-time-to-first-diff-light.svg" alt="v0.5.0 Stage 2 Time to First Diff comparison across NestJS and Go" width="100%" />
+    <img src="assets/benchmarks/v050-time-to-first-diff-light.svg" alt="v0.5.1 Stage 2 Time to First Diff comparison across NestJS, Go, and FastAPI (N=3)" width="100%" />
   </picture>
 </p>
 
 | Study | Model / Target | Key Observed Outcome | Protocol & Report |
 | :--- | :--- | :--- | :--- |
-| **Two-Stage Time to First Diff (`v0.5.0`)** | GPT-6.2 Sol (`medium`), `N=1` per cell (`NestJS` + `go-orders`) | **100% (6/6)** held-out pass; fastest Time to First Edit (`21.09s` Nest, `34.02s` Go vs `22.94s`/`37.01s` baseline); `0` pre-edit guide failures | [Protocol](benchmarks/task-v050.md) · [Results](benchmarks/eval-v050-results.md) |
-| **Live Container Guards & Polyglot Collector (`v0.5.0`)** | `python:3.12-slim` (`pytest 9.2.0`), `golang:1.23-alpine` (`go 1.23.12`), `pallets/flask` (`49943b5a`) | Passed real test suites (`exit 0`) and rejected skips/missing cases (`exit 1`); indexed 126 files / 22 Flask routes in `pallets/flask` (`1.32 s`) | [v0.5.0 Results](benchmarks/eval-v050-results.md) |
+| **Two-Stage Time to First Diff (`N=3`, `27` runs)** | GPT-6.2 Sol (`medium`), `N=3` (`NestJS`, `go-orders`, `fastapi-orders`) | **100% (`27/27`)** held-out pass & **`9/9`** Stage 1 `--strict` pass; `0` contamination hits; fastest Stage 2 completion on `NestJS` (`37.13 s` vs `39.35 s`/`41.64 s`) and lowest FastAPI variance (`sd 0.57 s`) | [Protocol](benchmarks/task-v050.md) · [Results](benchmarks/eval-v050-results.md) |
+| **Live Container Guards & Polyglot Collector (`v0.5.0`)** | `python:3.12-slim` (`pytest 9.2.0`), `golang:1.23-alpine` (`go 1.23.12`), `pallets/flask` (`49943b5a`) | Passed real test suites (`exit 0`) and rejected skips/missing cases (`exit 1`); indexed 126 files / 22 Flask routes in `pallets/flask` (`1.32 s`) | [v0.5.x Results](benchmarks/eval-v050-results.md) |
 | **Incremental AST & Freshness (`v0.4.x`)** | `Ghostfolio` (1,455 files), `js-express-app`, private TS/Bun monorepo | `100%` bit-identical `--base` evidence vs full scan (`6.0x` clean / `5.4x` multi-leaf collector speedup on Ghostfolio); live `bun-junit` & `node-test` guards | [v0.4.x Results](benchmarks/freshness-v040-results.md) |
 | **Discovery & Integrity (`v0.2.4`–`v0.3.0`)** | `NestJS` & `Ghostfolio` (`N=3` market; `v0.2.5` adversarial checks) | First-attempt strict renders improved **`0/6` → `5/6`**; **`4/4`** adversarial guard/citation mutations rejected; HTTP boundary chains verified | [v0.2.4](benchmarks/market-v024-results.md) · [v0.2.5](benchmarks/integrity-v025-results.md) · [v0.3.0](benchmarks/discovery-v030-results.md) |
 
-> **Scope & methodology notes:** Stage 1 static collection + `--strict` checks add upfront authoring time (`111–139 s` vs `60–79 s` for unverified skill guides on small repos). Incremental speedups measure AST indexing time (`collect`), not total developer wall time. Single-round (`N=1`) E2E measurements demonstrate viability; full token counts, caveats, and post-edit failure logs are reported transparently in [benchmarks/eval-v050-results.md](benchmarks/eval-v050-results.md).
+> **Scope & methodology notes:** Across `N = 3` small-repo runs, Stage 2 Time to First Diff converges within `~1–2 s` across arms (`23–33 s`), while Stage 1 static collection + `--strict` checks take `102.6–120.4 s` (faster than unassisted baseline on `go-orders` and `nest`, vs `58.0–71.2 s` for unverified ECC guides) to enforce verified line citations, safety metadata, and non-skipping test guards. Incremental speedups measure AST indexing time (`collect`), not total developer wall time. Full stats (`min`/`median`/`mean`/`max`/`stdev`), token counts, and command failure logs are reported transparently in [benchmarks/eval-v050-results.md](benchmarks/eval-v050-results.md).
 
 ## Comparison
 

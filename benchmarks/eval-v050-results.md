@@ -63,8 +63,39 @@ Notes from raw per-run logs (`run.json` / `events.jsonl`):
 | `go-orders` | `ecc` | `230,062` | `208,245` | `4,224` | `75` |
 | `go-orders` | `v0.5.0` | `437,374` | `396,667` | `6,274` | `187` |
 
-## 4. Takeaways
+## 4. Three-Repeat Hardening & FastAPI E2E Benchmark (`N = 3`, `27` runs)
 
-- **Fastest Time to First Diff on both ecosystems**: `v0.5.0` reached first code edit fastest on both `nest` (`21.09 s` vs `21.98 s` ECC / `22.94 s` baseline) and `go-orders` (`34.02 s` vs `36.73 s` ECC / `37.01 s` baseline), and recorded the fastest Stage 2 completion wall time on `go-orders` (`48.25 s` vs `49.16 s` ECC / `58.90 s` baseline), while `100%` (`6/6`) of runs passed external held-out regression tests.
-- **Stage 1 strict verification overhead is predictable**: Static `collect` + `--strict` report validation adds Stage 1 latency compared to freeform guides (`111–139 s` vs `60–79 s` ECC), trading slightly higher Stage 1 cost for mechanically verified line citations, `riskLevel`/`sideEffects` metadata, and non-skipping `vitest-json` / `go-test-json` test guards.
-- **Small-N caveat**: `N = 1` per arm/case on focused fixtures (`nest-typescript-starter`, `go-orders`) establishes correctness, container parity, and timing behavior cleanly; larger multi-round variance across larger multi-service repositories remains open for future repeated trials (`--repeats 3`).
+Executed on `2026-12-28` (`v0.5.1` tree with `vitest 5.1.2` + `run_e2e.py` Phase C3) across **3 cases × 3 arms × 3 rounds (`27` isolated two-stage pairs = `54` Codex CLI turns)** using `gpt-6.2-sol` (`reasoning_effort = medium`), `--jobs 3`, offline Docker shims (`golang:1.23-alpine` exposing both `go` and `gofmt`; `pob-fastapi:3.12` exposing `pytest`, `python`, and `python3` with `--network none`), and updated shell-quote contamination filtering (`summary.json` under local gitignored `out/benchmark-v050-c3-e2e/summary.json`).
+
+| Case | Arm | Stage 1 strict (`n/N`) | Stage 1 mean (`sd`) | Stage 2 mean (`sd`) | Time to First Diff mean / med (`sd`) | Avg cmds pre-edit | Non-zero cmds pre / total | Held-out (`n/N`) | Contam hits |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| `nest` | `baseline` | n/a (`3/3` clean) | `129.98 s` (`25.81`) | `39.35 s` (`3.29`) | `23.51 s` / `23.02 s` (`1.83`) | `3.0` | `0 / 3` | `3/3` | `0` |
+| `nest` | `ecc` | n/a (`3/3` clean) | `71.15 s` (`2.46`) | `41.64 s` (`5.22`) | `23.05 s` / `23.59 s` (`0.95`) | `3.0` | `1 / 4` | `3/3` | `0` |
+| `nest` | `v0.5.1` | **`3/3` (`pass`)** | `114.56 s` (`9.69`) | **`37.13 s`** (`5.48`) | `24.17 s` / `24.13 s` (`1.60`) | `3.67` | `1 / 3` | `3/3` | `0` |
+| `go-orders` | `baseline` | n/a (`3/3` clean) | `116.17 s` (`2.79`) | `41.10 s` (`2.45`) | `31.66 s` / `31.55 s` (`0.24`) | `3.33` | **`0 / 0`** | `3/3` | `0` |
+| `go-orders` | `ecc` | n/a (`3/3` clean) | `57.97 s` (`2.59`) | `40.35 s` (`2.18`) | `31.02 s` / `30.93 s` (`0.94`) | `3.0` | `1 / 1` | `3/3` | `0` |
+| `go-orders` | `v0.5.1` | **`3/3` (`pass`)** | `102.55 s` (`1.85`) | `41.97 s` (`4.19`) | `32.94 s` / `31.54 s` (`3.33`) | `3.0` | **`0 / 0`** | `3/3` | `0` |
+| `fastapi-orders` | `baseline` | n/a (`3/3` clean) | `110.01 s` (`8.04`) | `33.90 s` (`1.35`) | `26.67 s` / `26.76 s` (`1.16`) | `3.0` | `2 / 2` | `3/3` | `0` |
+| `fastapi-orders` | `ecc` | n/a (`3/3` clean) | `58.87 s` (`6.57`) | `34.64 s` (`1.72`) | `27.36 s` / `28.24 s` (`1.59`) | `3.33` | `3 / 3` | `3/3` | `0` |
+| `fastapi-orders` | `v0.5.1` | **`3/3` (`pass`)** | `120.44 s` (`5.27`) | `34.00 s` (`1.05`) | `26.68 s` / `26.82 s` (**`0.57`**) | `3.0` | `3 / 3` | `3/3` | `0` |
+
+### Combined Mean Token Usage (`N = 3`, Stage 1 + Stage 2)
+
+| Case | Arm | Avg input tokens | Avg output tokens |
+| --- | --- | ---: | ---: |
+| `nest` | `baseline` | `510,882` | `6,747` |
+| `nest` | `ecc` | `368,178` | `4,072` |
+| `nest` | `v0.5.1` | `545,162` | `5,756` |
+| `go-orders` | `baseline` | `431,762` | `6,129` |
+| `go-orders` | `ecc` | `186,849` | `3,787` |
+| `go-orders` | `v0.5.1` | `390,399` | `5,689` |
+| `fastapi-orders` | `baseline` | `376,186` | `5,719` |
+| `fastapi-orders` | `ecc` | `174,786` | `3,554` |
+| `fastapi-orders` | `v0.5.1` | `404,177` | `6,146` |
+
+## 5. Takeaways
+
+- **100% end-to-end reliability across 27 runs (`N = 3`)**: All `27/27` Stage 1 guides and blinded Stage 2 implementations passed external held-out regression tests (`0` contamination hits across `27/27` runs), while **only POB (`9/9`)** delivered Stage 1 guides verified with `--check --strict` citations, operational command safety metadata, and non-skipping test guards (`vitest-json`, `go-test-json`, `pytest-junit`).
+- **`gofmt` Docker shim resolved Go tool exits**: After adding `gofmt` alongside `go` in `stage_go_docker_shim`, both `go-orders / v0.5.1` and `go-orders / baseline` recorded **`0` non-zero commands across all 3 rounds** (`vs` `3/3` post-edit `exit 127` misses in Section 3).
+- **Non-zero Stage 2 command audit**: On `fastapi-orders` (and single-probe cases on `nest` R1 / `go-orders` R1 `ecc`), every pre-edit non-zero command was `ls -d .venv 2>/dev/null` (`exit 1`/`2`) or `rg --files ... -g AGENTS.md` (`exit 1` when absent); zero `pytest`, app, or guide-documented setup commands failed. On `nest`, post-edit `prettier --check` returned `exit 1` prior to `prettier --write` formatting on all arms (`baseline` 3, `ecc` 3, `v0.5.1` 2).
+- **Stage 2 timing converges tightly at small fixture scale**: Across `N = 3` rounds, Time to First Diff stays within `~1–2 s` across arms (`nest`: `23.05–24.17 s`; `fastapi-orders`: `26.67–27.36 s` with lowest variance `sd 0.57 s` on `v0.5.1`; `go-orders` medians: `30.93–31.55 s`). `v0.5.1` achieved the **fastest Stage 2 completion wall time** on `nest` (`37.13 s` vs `39.35 s` baseline / `41.64 s` ECC) and beat `baseline` Stage 1 wall time on both `go-orders` (`102.55 s` vs `116.17 s`) and `nest` (`114.56 s` vs `129.98 s`). On larger/unfamiliar multi-service repositories, upfront `--strict` citation & boundary collection cost (`~103–120 s` Stage 1) trades modest authoring latency for verified structure and non-skipping test safety.

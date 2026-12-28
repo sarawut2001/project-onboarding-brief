@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- Merged Dependabot bump for `vitest` (`4.1.12` -> `5.1.2`) and added `version-update:semver-major` ignore rules in `.github/dependabot.yml` to keep `typescript` pinned to `~5.9.x` and `@types/node` on `^22.x`.
+- Expanded `benchmarks/run_e2e.py` with a deterministic multi-router Python `FastAPI` fixture (`fastapi-orders` via offline `pob-fastapi:3.12` Docker shim), multi-round summary stats (`min`, `median`, `mean`, `max`, `stdev`), and shell-escaped ripgrep exclusion handling in contamination checks, verified across `N = 3` (`27` runs) in `benchmarks/eval-v050-results.md`.
+
 ## [0.5.1] - 2026-12-25
 
 ### Added

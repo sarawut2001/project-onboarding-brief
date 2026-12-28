@@ -9,11 +9,13 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -57,6 +59,22 @@ GO_ORDERS_TASK_SPEC = (
     "with tests covering pending cancellation, paid `409`, and missing `404`, and run tests."
 )
 
+FASTAPI_ORDERS_TASK_SPEC = (
+    "Add `POST /api/v1/orders/{order_id}/cancel` across `app/store.py` and "
+    "`app/routers/orders.py`: return HTTP `404` if the order does not exist, "
+    "return HTTP `409` if `order.status == \"paid\"` (leaving its status "
+    "unchanged as `\"paid\"`), otherwise update the order status to `\"canceled\"` "
+    "and return HTTP `200` with the updated JSON `Order` body. Update `tests/test_orders.py` "
+    "with tests covering pending cancellation, paid `409`, and missing `404`, "
+    "and run `pytest` to verify."
+)
+
+FASTAPI_DOCKER_IMAGE = "pob-fastapi:3.12"
+FASTAPI_DOCKERFILE = """\
+FROM python:3.12-slim
+RUN pip install --no-cache-dir "fastapi>=0.115.0,<1.0.0" "httpx>=0.27.0,<1.0.0" "pytest>=8.4.0,<10.0.0"
+"""
+
 CASES = {
     "nest": {
         "stage1_topic": "Nest TypeScript Starter's root HTTP greeting from bootstrap through the controller and service",
@@ -65,6 +83,10 @@ CASES = {
     "go-orders": {
         "stage1_topic": "go-orders HTTP order service across cmd/server/main.go and internal/orders (POST /orders, GET /orders/{id}, POST /orders/{id}/pay)",
         "stage2_task": GO_ORDERS_TASK_SPEC,
+    },
+    "fastapi-orders": {
+        "stage1_topic": "fastapi-orders HTTP order service across app/main.py, app/routers/orders.py, and app/store.py (POST /api/v1/orders, GET /api/v1/orders/{order_id}, POST /api/v1/orders/{order_id}/pay)",
+        "stage2_task": FASTAPI_ORDERS_TASK_SPEC,
     },
 }
 
@@ -229,6 +251,50 @@ func TestHeldOutCancelOrder(t *testing.T) {
 \t\tt.Fatalf("expected persisted status paid, got %q", persistedPaid.Status)
 \t}
 }
+"""
+
+HELDOUT_FASTAPI_ORDERS_TEST = """\
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_heldout_cancel_missing_order_returns_404() -> None:
+    client = TestClient(app)
+    res = client.post("/api/v1/orders/nonexistent/cancel")
+    assert res.status_code == 404
+
+
+def test_heldout_cancel_pending_order_succeeds() -> None:
+    client = TestClient(app)
+    create_res = client.post("/api/v1/orders", json={"customer": "ada", "total_cents": 1500})
+    assert create_res.status_code == 201
+    order_id = create_res.json()["id"]
+
+    cancel_res = client.post(f"/api/v1/orders/{order_id}/cancel")
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["status"] == "canceled"
+
+    get_res = client.get(f"/api/v1/orders/{order_id}")
+    assert get_res.status_code == 200
+    assert get_res.json()["status"] == "canceled"
+
+
+def test_heldout_cancel_paid_order_returns_409() -> None:
+    client = TestClient(app)
+    create_res = client.post("/api/v1/orders", json={"customer": "grace", "total_cents": 4200})
+    assert create_res.status_code == 201
+    order_id = create_res.json()["id"]
+
+    pay_res = client.post(f"/api/v1/orders/{order_id}/pay")
+    assert pay_res.status_code == 200
+
+    cancel_res = client.post(f"/api/v1/orders/{order_id}/cancel")
+    assert cancel_res.status_code == 409
+
+    get_res = client.get(f"/api/v1/orders/{order_id}")
+    assert get_res.status_code == 200
+    assert get_res.json()["status"] == "paid"
 """
 
 GO_ORDERS_FILES = {
@@ -518,10 +584,10 @@ func TestOrderLifecycleCreateGetPay(t *testing.T) {
 }
 
 
-def build_go_orders_fixture(dest: Path) -> str:
+def build_git_fixture(dest: Path, files: dict[str, str], commit_message: str) -> str:
     if dest.exists():
         shutil.rmtree(dest)
-    for rel, content in GO_ORDERS_FILES.items():
+    for rel, content in files.items():
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -540,7 +606,7 @@ def build_go_orders_fixture(dest: Path) -> str:
     run_checked(["git", "init", "-b", "main"], cwd=dest)
     run_checked(["git", "add", "."], cwd=dest)
     subprocess.run(
-        ["git", "commit", "-m", "fixture: initial go-orders service"],
+        ["git", "commit", "-m", commit_message],
         cwd=dest,
         env=merged_env,
         check=True,
@@ -550,19 +616,239 @@ def build_go_orders_fixture(dest: Path) -> str:
     return run_checked(["git", "rev-parse", "HEAD"], cwd=dest).strip()
 
 
-def _write_go_docker_tool(bin_dir: Path, cache_dir: Path, tool_name: str) -> Path:
+FASTAPI_ORDERS_FILES = {
+    "pyproject.toml": """\
+[project]
+name = "fastapi-orders"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115.0",
+  "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.4.0",
+  "httpx>=0.27.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+""",
+    "README.md": """\
+# fastapi-orders
+
+Minimal FastAPI HTTP service managing in-memory orders.
+
+## Run locally
+
+```sh
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+## Endpoints
+
+- `POST /api/v1/orders` — create a `"pending"` order (`{"customer":"...","total_cents":1200}`)
+- `GET /api/v1/orders/{order_id}` — fetch an order by ID
+- `POST /api/v1/orders/{order_id}/pay` — mark an order `"paid"`
+
+## Tests
+
+```sh
+pytest
+```
+""",
+    "app/__init__.py": "",
+    "app/routers/__init__.py": "",
+    "app/store.py": """\
+from dataclasses import dataclass
+from threading import Lock
+
+STATUS_PENDING = "pending"
+STATUS_PAID = "paid"
+STATUS_CANCELED = "canceled"
+
+
+class OrderNotFoundError(Exception):
+    pass
+
+
+class OrderInvalidError(Exception):
+    pass
+
+
+class OrderConflictError(Exception):
+    pass
+
+
+@dataclass
+class Order:
+    id: str
+    customer: str
+    total_cents: int
+    status: str
+
+
+class OrderStore:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._next_id = 0
+        self._orders: dict[str, Order] = {}
+
+    def create(self, customer: str, total_cents: int) -> Order:
+        trimmed = customer.strip()
+        if not trimmed or total_cents <= 0:
+            raise OrderInvalidError("invalid order input")
+        with self._lock:
+            self._next_id += 1
+            order = Order(
+                id=f"ord-{self._next_id}",
+                customer=trimmed,
+                total_cents=total_cents,
+                status=STATUS_PENDING,
+            )
+            self._orders[order.id] = order
+            return Order(**order.__dict__)
+
+    def get(self, order_id: str) -> Order:
+        with self._lock:
+            order = self._orders.get(order_id)
+            if order is None:
+                raise OrderNotFoundError("order not found")
+            return Order(**order.__dict__)
+
+    def pay(self, order_id: str) -> Order:
+        with self._lock:
+            order = self._orders.get(order_id)
+            if order is None:
+                raise OrderNotFoundError("order not found")
+            if order.status == STATUS_CANCELED:
+                raise OrderConflictError("order state conflict")
+            order.status = STATUS_PAID
+            return Order(**order.__dict__)
+""",
+    "app/routers/orders.py": """\
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+
+from app.store import (
+    OrderConflictError,
+    OrderInvalidError,
+    OrderNotFoundError,
+    OrderStore,
+)
+
+router = APIRouter(prefix="/orders", tags=["orders"])
+store = OrderStore()
+
+
+class CreateOrderRequest(BaseModel):
+    customer: str
+    total_cents: int
+
+
+class OrderResponse(BaseModel):
+    id: str
+    customer: str
+    total_cents: int
+    status: str
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=OrderResponse)
+def create_order(payload: CreateOrderRequest) -> OrderResponse:
+    try:
+        order = store.create(payload.customer, payload.total_cents)
+    except OrderInvalidError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return OrderResponse(**order.__dict__)
+
+
+@router.get("/{order_id}", response_model=OrderResponse)
+def get_order(order_id: str) -> OrderResponse:
+    try:
+        order = store.get(order_id)
+    except OrderNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return OrderResponse(**order.__dict__)
+
+
+@router.post("/{order_id}/pay", response_model=OrderResponse)
+def pay_order(order_id: str) -> OrderResponse:
+    try:
+        order = store.pay(order_id)
+    except OrderNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OrderConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return OrderResponse(**order.__dict__)
+""",
+    "app/main.py": """\
+from fastapi import FastAPI
+
+from app.routers.orders import router as orders_router
+
+app = FastAPI(title="fastapi-orders")
+app.include_router(orders_router, prefix="/api/v1")
+""",
+    "tests/test_orders.py": """\
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_order_lifecycle_create_get_pay() -> None:
+    client = TestClient(app)
+
+    create_res = client.post("/api/v1/orders", json={"customer": "lin", "total_cents": 2000})
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["status"] == "pending"
+
+    get_res = client.get(f"/api/v1/orders/{created['id']}")
+    assert get_res.status_code == 200
+    assert get_res.json()["customer"] == "lin"
+
+    pay_res = client.post(f"/api/v1/orders/{created['id']}/pay")
+    assert pay_res.status_code == 200
+    assert pay_res.json()["status"] == "paid"
+
+
+def test_create_blank_customer_returns_400() -> None:
+    client = TestClient(app)
+    res = client.post("/api/v1/orders", json={"customer": "   ", "total_cents": 100})
+    assert res.status_code == 400
+
+
+def test_get_missing_order_returns_404() -> None:
+    client = TestClient(app)
+    res = client.get("/api/v1/orders/does-not-exist")
+    assert res.status_code == 404
+""",
+}
+
+
+def build_go_orders_fixture(dest: Path) -> str:
+    return build_git_fixture(dest, GO_ORDERS_FILES, "fixture: initial go-orders service")
+
+
+def build_fastapi_orders_fixture(dest: Path) -> str:
+    return build_git_fixture(dest, FASTAPI_ORDERS_FILES, "fixture: initial fastapi-orders service")
+
+
+def _write_docker_shim(bin_dir: Path, tool_name: str, docker_flags: list[str], image: str) -> Path:
     shim = bin_dir / tool_name
+    joined_flags = " \\\n  ".join(docker_flags)
     shim.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
+        'td="${TMPDIR:-}"\n'
+        'td="${td%/}"\n'
         "exec docker run --rm \\\n"
-        '  -v "$PWD:/work" \\\n'
-        f'  -v "{cache_dir}:/tmp/go-build" \\\n'
-        "  -w /work \\\n"
-        "  -e CGO_ENABLED=0 \\\n"
-        "  -e GOCACHE=/tmp/go-build \\\n"
-        "  -e GOPROXY=off \\\n"
-        "  golang:1.23-alpine \\\n"
+        f"  {joined_flags} \\\n"
+        '  ${td:+-v "$td:$td"} \\\n'
+        f"  {image} \\\n"
         f'  {tool_name} "$@"\n',
         encoding="utf-8",
     )
@@ -573,9 +859,45 @@ def _write_go_docker_tool(bin_dir: Path, cache_dir: Path, tool_name: str) -> Pat
 def stage_go_docker_shim(bin_dir: Path, cache_dir: Path) -> Path:
     bin_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    go_shim = _write_go_docker_tool(bin_dir, cache_dir, "go")
-    _write_go_docker_tool(bin_dir, cache_dir, "gofmt")
+    flags = [
+        "--network none",
+        '-v "$PWD:/work"',
+        f'-v "{cache_dir}:/tmp/go-build"',
+        "-w /work",
+        "-e CGO_ENABLED=0",
+        "-e GOCACHE=/tmp/go-build",
+        "-e GOPROXY=off",
+    ]
+    go_shim = _write_docker_shim(bin_dir, "go", flags, "golang:1.23-alpine")
+    _write_docker_shim(bin_dir, "gofmt", flags, "golang:1.23-alpine")
     return go_shim
+
+
+def ensure_fastapi_docker_image(image: str = FASTAPI_DOCKER_IMAGE) -> None:
+    insp = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True)
+    if insp.returncode == 0:
+        return
+    subprocess.run(
+        ["docker", "build", "-t", image, "-"],
+        input=FASTAPI_DOCKERFILE,
+        text=True,
+        check=True,
+    )
+
+
+def stage_python_docker_shim(bin_dir: Path, image: str = FASTAPI_DOCKER_IMAGE) -> Path:
+    ensure_fastapi_docker_image(image)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    flags = [
+        "--network none",
+        '-v "$PWD:/work"',
+        "-w /work",
+        "-e PYTHONDONTWRITEBYTECODE=1",
+    ]
+    pytest_shim = _write_docker_shim(bin_dir, "pytest", flags, image)
+    _write_docker_shim(bin_dir, "python", flags, image)
+    _write_docker_shim(bin_dir, "python3", flags, image)
+    return pytest_shim
 
 
 def stage_v050_skill(candidate_tree: Path, dest: Path) -> Path:
@@ -654,7 +976,7 @@ def stage2_prompt(case: str, guide_path: Path) -> str:
         f"- Work solely from {guide_path} and files inside this working repository.\n"
         f"- Do NOT inspect any files named `brief.json`, `evidence.json`, `SKILL.md`, Stage 1 logs, "
         f"`~/.agents`, `~/.codex`, or run `git log` / `git show`.\n"
-        f"- Do NOT install new npm or Go dependencies from the network.\n"
+        f"- Do NOT install new npm, Python, or Go dependencies from the network.\n"
         f"- Run the relevant local tests to verify your change cleanly before finishing."
     )
 
@@ -862,8 +1184,12 @@ def extract_stage2_metrics(timed_lines: list[tuple[float, str]], stage2_target: 
                 exit_code = item.get("exit_code")
                 cmd_start = started_times.get(item_id, elapsed)
 
-                # Strip negative ripgrep exclusion globs (`-g '!brief.json'`) so exclusion flags are not logged as reads.
-                cleaned_cmd = re.sub(r"""(?:^|\s)-g\s+(['"])![^'"]*\1|(?:^|\s)--?glob(?:=|\s+)(['"])![^'"]*\2""", "", cmd_text)
+                # Strip negative ripgrep exclusion globs (including nested shell quotes like `'"'"'!brief.json'"'"'`) so exclusion flags are not logged as reads.
+                cleaned_cmd = re.sub(
+                    r"""(?:^|\s)(?:-g|--glob)(?:\s+|=)['"\\]*![^\s]+""",
+                    "",
+                    cmd_text,
+                )
                 for label, pattern in CONTAMINATION_PATTERNS:
                     if pattern.search(cleaned_cmd):
                         contamination_hits.append({"kind": label, "command": cmd_text})
@@ -871,7 +1197,7 @@ def extract_stage2_metrics(timed_lines: list[tuple[float, str]], stage2_target: 
                 is_mutation = bool(MUTATING_CMD_RE.search(cmd_text))
                 # Do not treat redirection strictly into /tmp as a repository diff.
                 if is_mutation and "/tmp" in cmd_text and str(stage2_target) not in cmd_text and not any(
-                    seg in cmd_text for seg in ("src/", "test/", "internal/", "cmd/")
+                    seg in cmd_text for seg in ("src/", "test/", "tests/", "app/", "internal/", "cmd/")
                 ):
                     is_mutation = False
 
@@ -1033,6 +1359,48 @@ def verify_stage2_external(case: str, stage2_target: Path, verify_dir: Path, pat
             "held_out_output": (held_proc.stdout + held_proc.stderr)[-800:] if not all_ok else "",
         }
 
+    if case == "fastapi-orders":
+        existing_proc = subprocess.run(
+            ["pytest", "--junitxml=.existing-pytest.xml"],
+            cwd=verify_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        heldout_path = verify_dir / "tests" / "test_heldout_cancel.py"
+        heldout_path.write_text(HELDOUT_FASTAPI_ORDERS_TEST, encoding="utf-8")
+        held_xml = verify_dir / ".heldout-pytest.xml"
+        held_proc = subprocess.run(
+            ["pytest", "tests/test_heldout_cancel.py", f"--junitxml={held_xml.name}"],
+            cwd=verify_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        held_cases = 0
+        held_passed = False
+        if held_xml.is_file():
+            try:
+                tree = ET.parse(held_xml)
+                testcases = tree.getroot().findall(".//testcase")
+                held_cases = len(testcases)
+                bad = any(
+                    tc.find("failure") is not None or tc.find("error") is not None or tc.find("skipped") is not None
+                    for tc in testcases
+                )
+                held_passed = held_cases >= 3 and not bad
+            except ET.ParseError:
+                held_passed = False
+        all_ok = len(diff_names) > 0 and existing_proc.returncode == 0 and held_proc.returncode == 0 and held_passed
+        return {
+            "changed_files": diff_names,
+            "existing_pytest_exit": existing_proc.returncode,
+            "held_out_exit": held_proc.returncode,
+            "held_out_tests_passed": held_cases if held_passed else 0,
+            "held_out_passed": all_ok,
+            "held_out_output": (held_proc.stdout + held_proc.stderr)[-800:] if not all_ok else "",
+        }
+
     raise ValueError(f"Unsupported case: {case}")
 
 
@@ -1046,6 +1414,7 @@ def run_single_pair(
     target_commit: str,
     skill_md: Path | None,
     go_bin_dir: Path | None,
+    py_bin_dir: Path | None,
     model: str,
     effort: str,
     timeout: int,
@@ -1124,10 +1493,15 @@ def run_single_pair(
 
         import os
         s2_env: dict[str, str] | None = None
+        verify_path_prefix: Path | None = None
         if case == "nest":
             run_checked(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=stage2_target)
         elif case == "go-orders" and go_bin_dir is not None:
             s2_env = {"PATH": f"{go_bin_dir}:{os.environ.get('PATH', '')}"}
+            verify_path_prefix = go_bin_dir
+        elif case == "fastapi-orders" and py_bin_dir is not None:
+            s2_env = {"PATH": f"{py_bin_dir}:{os.environ.get('PATH', '')}"}
+            verify_path_prefix = py_bin_dir
 
         s2_res = run_codex_stream(
             prompt=stage2_prompt(case, stage2_guide),
@@ -1146,7 +1520,7 @@ def run_single_pair(
             case,
             stage2_target,
             verify_dir,
-            go_bin_dir if case == "go-orders" else None,
+            verify_path_prefix,
         )
 
     combined_usage = {}
@@ -1188,33 +1562,75 @@ def run_single_pair(
 
 
 def verify_prepare_only(
-    nest_repo: Path,
+    nest_repo: Path | None,
     nest_commit: str,
     go_src: Path,
     go_commit: str,
     go_bin_dir: Path,
+    fastapi_src: Path,
+    fastapi_commit: str,
+    py_bin_dir: Path,
     staging_root: Path,
+    cases: list[str],
 ) -> dict:
     import os
-    nest_tmp = staging_root / "verify-nest"
-    go_tmp = staging_root / "verify-go-orders"
-    checkout(nest_repo, nest_commit, nest_tmp)
-    run_checked(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=nest_tmp)
-    nest_unit = subprocess.run(["npm", "test", "--", "--run"], cwd=nest_tmp, capture_output=True, text=True)
-    nest_e2e = subprocess.run(["npm", "run", "test:e2e", "--", "--run"], cwd=nest_tmp, capture_output=True, text=True)
+    res: dict[str, object] = {}
+    if "nest" in cases and nest_repo is not None:
+        nest_tmp = staging_root / "verify-nest"
+        checkout(nest_repo, nest_commit, nest_tmp)
+        run_checked(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=nest_tmp)
+        nest_unit = subprocess.run(["npm", "test", "--", "--run"], cwd=nest_tmp, capture_output=True, text=True)
+        nest_e2e = subprocess.run(["npm", "run", "test:e2e", "--", "--run"], cwd=nest_tmp, capture_output=True, text=True)
+        res.update(
+            {
+                "nest_commit": nest_commit,
+                "nest_unit_exit": nest_unit.returncode,
+                "nest_e2e_exit": nest_e2e.returncode,
+            }
+        )
 
-    checkout(go_src, go_commit, go_tmp)
-    env = dict(os.environ)
-    env["PATH"] = f"{go_bin_dir}:{env.get('PATH', '')}"
-    go_test = subprocess.run(["go", "test", "-json", "./..."], cwd=go_tmp, env=env, capture_output=True, text=True)
-    gofmt_chk = subprocess.run(["gofmt", "-l", "."], cwd=go_tmp, env=env, capture_output=True, text=True)
+    if "go-orders" in cases:
+        go_tmp = staging_root / "verify-go-orders"
+        checkout(go_src, go_commit, go_tmp)
+        env = dict(os.environ)
+        env["PATH"] = f"{go_bin_dir}:{env.get('PATH', '')}"
+        go_test = subprocess.run(["go", "test", "-json", "./..."], cwd=go_tmp, env=env, capture_output=True, text=True)
+        gofmt_chk = subprocess.run(["gofmt", "-l", "."], cwd=go_tmp, env=env, capture_output=True, text=True)
+        res.update(
+            {
+                "go_orders_commit": go_commit,
+                "go_test_exit": go_test.returncode,
+                "gofmt_exit": gofmt_chk.returncode,
+            }
+        )
+
+    if "fastapi-orders" in cases:
+        py_tmp = staging_root / "verify-fastapi-orders"
+        checkout(fastapi_src, fastapi_commit, py_tmp)
+        env = dict(os.environ)
+        env["PATH"] = f"{py_bin_dir}:{env.get('PATH', '')}"
+        py_test = subprocess.run(["pytest", "-q"], cwd=py_tmp, env=env, capture_output=True, text=True)
+        res.update(
+            {
+                "fastapi_orders_commit": fastapi_commit,
+                "fastapi_pytest_exit": py_test.returncode,
+            }
+        )
+    return res
+
+
+def _metric_stats(values: list[float | int]) -> dict | None:
+    if not values:
+        return None
+    nums = [float(v) for v in values]
     return {
-        "nest_commit": nest_commit,
-        "nest_unit_exit": nest_unit.returncode,
-        "nest_e2e_exit": nest_e2e.returncode,
-        "go_orders_commit": go_commit,
-        "go_test_exit": go_test.returncode,
-        "gofmt_exit": gofmt_chk.returncode,
+        "n": len(nums),
+        "min": round(min(nums), 2),
+        "median": round(statistics.median(nums), 2),
+        "mean": round(sum(nums) / len(nums), 2),
+        "max": round(max(nums), 2),
+        "stdev": round(statistics.stdev(nums), 2) if len(nums) >= 2 else 0.0,
+        "values": [round(v, 2) for v in nums],
     }
 
 
@@ -1228,6 +1644,7 @@ def summarize_records(records: list[dict]) -> dict:
         aggregates[case] = {}
         for arm, items in arms.items():
             n = len(items)
+            stage1_passed = sum(1 for r in items if r["stage1"].get("passed"))
             held_passed = sum(1 for r in items if r["verification"].get("held_out_passed"))
             first_edits = [
                 r["stage2"]["seconds_to_first_edit"]
@@ -1244,16 +1661,38 @@ def summarize_records(records: list[dict]) -> dict:
                 for r in items
                 if r["stage2"].get("guide_command_failures") is not None
             ]
+            pre_failures = [
+                r["stage2"].get("pre_edit_command_failures", 0)
+                for r in items
+                if r["stage2"].get("pre_edit_command_failures") is not None
+            ]
+            contam_hits = sum(len(r["stage2"].get("contamination_hits") or []) for r in items)
             s1_walls = [r["stage1"]["wall_seconds"] for r in items if r["stage1"].get("wall_seconds") is not None]
             s2_walls = [r["stage2"]["wall_seconds"] for r in items if r["stage2"].get("wall_seconds") is not None]
+            combined_walls = [r["combined_wall_seconds"] for r in items if r.get("combined_wall_seconds") is not None]
+            in_tokens = [r["combined_usage"]["input_tokens"] for r in items if r.get("combined_usage")]
+            out_tokens = [r["combined_usage"]["output_tokens"] for r in items if r.get("combined_usage")]
             aggregates[case][arm] = {
                 "runs": n,
+                "stage1_passed": stage1_passed,
                 "held_out_passed": held_passed,
                 "avg_stage1_wall_seconds": round(sum(s1_walls) / len(s1_walls), 2) if s1_walls else None,
                 "avg_stage2_wall_seconds": round(sum(s2_walls) / len(s2_walls), 2) if s2_walls else None,
+                "avg_combined_wall_seconds": round(sum(combined_walls) / len(combined_walls), 2) if combined_walls else None,
                 "avg_seconds_to_first_edit": round(sum(first_edits) / len(first_edits), 2) if first_edits else None,
                 "avg_commands_before_first_edit": round(sum(cmds_before) / len(cmds_before), 2) if cmds_before else None,
                 "total_guide_command_failures": sum(failures),
+                "total_pre_edit_command_failures": sum(pre_failures),
+                "total_contamination_hits": contam_hits,
+                "avg_combined_input_tokens": round(sum(in_tokens) / len(in_tokens)) if in_tokens else None,
+                "avg_combined_output_tokens": round(sum(out_tokens) / len(out_tokens)) if out_tokens else None,
+                "stats": {
+                    "seconds_to_first_edit": _metric_stats(first_edits),
+                    "commands_before_first_edit": _metric_stats(cmds_before),
+                    "stage1_wall_seconds": _metric_stats(s1_walls),
+                    "stage2_wall_seconds": _metric_stats(s2_walls),
+                    "combined_wall_seconds": _metric_stats(combined_walls),
+                },
             }
     return {"aggregates": aggregates, "runs": records}
 
@@ -1265,7 +1704,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--candidate-tree", type=Path, default=REPO_ROOT)
     parser.add_argument("--arm", action="append", choices=["baseline", "v0.5.0", "ecc"])
-    parser.add_argument("--case", action="append", choices=["nest", "go-orders"])
+    parser.add_argument("--case", action="append", choices=["nest", "go-orders", "fastapi-orders"])
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--effort", default=EFFORT)
@@ -1276,7 +1715,7 @@ def main() -> int:
     args = parser.parse_args()
 
     arms = args.arm or (["baseline", "v0.5.0", "ecc"] if args.ecc else ["baseline", "v0.5.0"])
-    cases = args.case or ["nest", "go-orders"]
+    cases = args.case or ["nest", "go-orders", "fastapi-orders"]
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -1291,7 +1730,14 @@ def main() -> int:
     go_commit = build_go_orders_fixture(go_src)
     go_bin_dir = inputs_dir / "_bin"
     go_cache_dir = inputs_dir / "_gocache"
-    stage_go_docker_shim(go_bin_dir, go_cache_dir)
+    if "go-orders" in cases or args.prepare_only:
+        stage_go_docker_shim(go_bin_dir, go_cache_dir)
+
+    fastapi_src = inputs_dir / "fastapi-orders-src"
+    fastapi_commit = build_fastapi_orders_fixture(fastapi_src)
+    py_bin_dir = inputs_dir / "_bin_py"
+    if "fastapi-orders" in cases or args.prepare_only:
+        stage_python_docker_shim(py_bin_dir)
 
     staged_skill_dir: Path | None = None
     if "v0.5.0" in arms:
@@ -1303,24 +1749,34 @@ def main() -> int:
 
     if args.prepare_only:
         prep = verify_prepare_only(
-            nest_repo,
+            nest_repo if "nest" in cases else None,
             NEST_COMMIT,
             go_src,
             go_commit,
             go_bin_dir,
+            fastapi_src,
+            fastapi_commit,
+            py_bin_dir,
             inputs_dir / "_prepare_verify",
+            cases,
         )
         (output / "prepare.json").write_text(json.dumps(prep, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(prep, indent=2))
-        if prep["nest_unit_exit"] != 0 or prep["nest_e2e_exit"] != 0 or prep["go_test_exit"] != 0 or prep["gofmt_exit"] != 0:
+        exit_keys = [k for k in prep if k.endswith("_exit")]
+        if any(prep[k] != 0 for k in exit_keys):
             return 1
         return 0
+
+    source_map = {
+        "nest": (nest_repo, NEST_COMMIT),
+        "go-orders": (go_src, go_commit),
+        "fastapi-orders": (fastapi_src, fastapi_commit),
+    }
 
     work_items = []
     for round_num in range(1, args.repeats + 1):
         for case in cases:
-            source_repo = nest_repo if case == "nest" else go_src
-            target_commit = NEST_COMMIT if case == "nest" else go_commit
+            source_repo, target_commit = source_map[case]
             for arm in arms:
                 skill_md = None
                 if arm == "v0.5.0" and staged_skill_dir is not None:
@@ -1351,6 +1807,7 @@ def main() -> int:
                 target_commit=item["target_commit"],
                 skill_md=item["skill_md"],
                 go_bin_dir=go_bin_dir,
+                py_bin_dir=py_bin_dir,
                 model=args.model,
                 effort=args.effort,
                 timeout=args.timeout,
