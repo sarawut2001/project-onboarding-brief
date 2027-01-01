@@ -39,7 +39,7 @@
     "demo": "npm run build && npm run collect -- examples/order-platform out/evidence.json && npm run report -- examples/order-platform out/evidence.json examples/order-platform-brief.json out/ONBOARDING.md"
   },
   "dependencies": {
-    "ts-morph": "^29.1.0",
+    "ts-morph": "^29.1.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {
